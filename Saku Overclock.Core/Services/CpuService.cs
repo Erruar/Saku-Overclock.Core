@@ -1,5 +1,6 @@
 ﻿using Microsoft.Extensions.Logging;
 using Microsoft.Win32;
+using Saku_Overclock.Core.Adaptive.Contracts;
 using ZenStates.Core;
 using Saku_Overclock.Shared;
 using Saku_Overclock.Core.Contracts;
@@ -16,11 +17,13 @@ public class CpuService : ICpuService
     private readonly Cpu? _cpu;
     private readonly CodeName _codeName;
     private readonly ILogger<CpuService> _logger;
+    private readonly IAdaptiveFeatureHost _adaptiveHost;
 
     public bool IsAvailable { get; }
 
-    public CpuService(ILogger<CpuService> logger)
+    public CpuService(IAdaptiveFeatureHost adaptiveHost, ILogger<CpuService> logger)
     {
+        _adaptiveHost = adaptiveHost;
         _logger = logger;
         
         try
@@ -441,6 +444,9 @@ public class CpuService : ICpuService
             results.Add(new ApplyResult("Preset_ApplyFailed", false, SmuStatus.CoreUnavailable));
             return results;
         }
+        
+        // Apply adaptive features
+        _adaptiveHost.Configure(preset);
             
         var generation = GetCodenameGeneration();
         var isBristol = generation == CodenameGeneration.Fp4;

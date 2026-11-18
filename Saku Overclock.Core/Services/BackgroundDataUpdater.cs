@@ -1,5 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
+using Saku_Overclock.Core.Adaptive.Contracts;
 using Saku_Overclock.Core.Contracts;
 using Saku_Overclock.Core.Helpers;
 using Saku_Overclock.Shared.Contracts;
@@ -13,6 +14,7 @@ public class BackgroundDataUpdater(IDataProvider? dataProvider,
     IPresetManagerService presetManager,
     ISharedMemoryWriterService sharedMemoryWriter,
     IRawSharedMemoryWriterService rawSharedMemoryWriter,
+    IAdaptiveStateMachineService adaptiveStateMachine,
     ILogger<BackgroundDataUpdater> logger) : IBackgroundDataUpdater
 {
     private CancellationTokenSource? _cts;
@@ -115,6 +117,8 @@ public class BackgroundDataUpdater(IDataProvider? dataProvider,
                     (_sensorsInformation.NvidiaGpuUsage, _sensorsInformation.NvidiaGpuTemperature,
                             _sensorsInformation.NvidiaGpuFrequency, _sensorsInformation.NvidiaVramFrequency)
                         = GetNvidiaGpuDynamicInfo();
+                    
+                    adaptiveStateMachine.Update(in _sensorsInformation);
 
                     DataUpdated?.Invoke(this, _sensorsInformation);
 
