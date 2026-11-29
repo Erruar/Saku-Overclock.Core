@@ -398,6 +398,7 @@ public class CpuService : ICpuService
             sb += "\n";
 
             AddHeading("Common System Info");
+            AddHeading("Test2");
 
             sb += $"Available: {IsAvailable}\n";
             sb += $"CpuName: {CpuName}\n";
