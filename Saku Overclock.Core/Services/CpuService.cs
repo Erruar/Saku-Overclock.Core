@@ -5,6 +5,7 @@ using ZenStates.Core;
 using Saku_Overclock.Shared;
 using Saku_Overclock.Core.Contracts;
 using Saku_Overclock.Shared.Models;
+using ZenStates.Core.Drivers;
 using ZenStates.Core.Hardware;
 using ZenStates.Core.Hardware.Smu;
 using ZenStates.Core.PawnIo;
@@ -34,7 +35,21 @@ public class CpuService : ICpuService
                 return;
             }
 
-            _cpu = new Cpu();
+            _cpu = new Cpu(new CoreOptions
+            {
+                PrintSerialNumbers = true,
+                SpdLoadInBackground = true,
+                IoModule = default,
+                Timings = new CoreOptions.ModuleSettings { Enabled =  false },
+                Aod = new CoreOptions.ModuleSettings { Enabled =  false },
+                Wmi = new CoreOptions.ModuleSettings { Enabled =  false },
+                Sensors = new CoreOptions.ModuleSettings { Enabled =  false },
+                ApobDriver = ApobDriverType.Auto,
+                MeasureMemoryBclk = false,
+                MemoryBclkRefreshIntervalMs = 0,
+                InitProgress = null,
+                VerboseProgress = false
+            });
             _codeName = _cpu.info.codeName;
 
             IsAvailable = true;
