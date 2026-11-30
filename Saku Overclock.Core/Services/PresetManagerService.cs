@@ -5,6 +5,7 @@ using Saku_Overclock.Shared;
 using Saku_Overclock.Shared.Contracts;
 using Saku_Overclock.Shared.Ipc;
 using Saku_Overclock.Shared.Models;
+using Saku_Overclock.Shared.Models.PresetSettings;
 
 namespace Saku_Overclock.Core.Services;
 
@@ -97,6 +98,25 @@ public class PresetManagerService(IFileService fileService,
             Presets[index] = preset;
             return true;
         }
+    }
+
+    public bool UpdateAdaptiveValue(string presetId, Func<PresetCpuSettings, PresetOption<double>> option, double value)
+    {
+        int index;
+        Preset preset;
+        lock (_lock)
+        {
+            index = Array.FindIndex(Presets, p => p.PresetId == presetId);
+            if (index < 0) return false;
+            preset = Presets[index];
+            option(preset.CpuSettings).Value = value;
+        }
+
+        SaveSettings();
+        var payload = JsonSerializer.Serialize(new PresetUpdateMessage { Index = index, Preset = preset },
+            IpcJsonContext.Default.PresetUpdateMessage);
+        _ = hub.BroadcastEventAsync("PresetManager_PresetChanged", payload);
+        return true;
     }
 
     public PresetId GetNextPreset()

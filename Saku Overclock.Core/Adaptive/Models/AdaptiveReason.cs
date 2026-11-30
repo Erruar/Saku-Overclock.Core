@@ -13,5 +13,10 @@ public enum AdaptiveReason : byte
     HoldPowerBound,
     Cooldown,
     Decay,
-    SensorFault
+    SensorFault,
+    ThermalBound,
+    CurrentBound,
+    CoolingBound,
+    SweetSpot,
+    Calibration
 }

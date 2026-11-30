@@ -1,4 +1,5 @@
 ﻿using Saku_Overclock.Shared.Models;
+using Saku_Overclock.Shared.Models.PresetSettings;
 
 namespace Saku_Overclock.Core.Contracts;
 
@@ -47,6 +48,15 @@ public interface IPresetManagerService
     ///     Обновить существующий пресет
     /// </summary>
     bool UpdatePresetInternal(int index, Preset preset);
+
+    /// <summary>
+    ///     Сохранить найденное адаптивной функцией значение (sweet spot) в пресет и уведомить клиентов
+    /// </summary>
+    /// <param name="presetId">Идентификатор пресета</param>
+    /// <param name="option">Параметр адаптивной функции (например, AutomaticPowerManagement)</param>
+    /// <param name="value">Значение</param>
+    /// <returns>true, если пресет найден и сохранён</returns>
+    bool UpdateAdaptiveValue(string presetId, Func<PresetCpuSettings, PresetOption<double>> option, double value);
 
     /// <summary>
     ///     Выдаст информацию о следующем кастомном пресете (используется в горячих клавишах)

@@ -45,6 +45,21 @@ public class ApplyerService(
         }
     }
     
+    public async Task ApplyAdaptivePreset(Preset preset)
+    {
+        try
+        {
+            await Task.Run(() => cpuService.ApplyPresetInternal(preset));
+            
+            // Reapply timer must hold adaptive values, otherwise it reverts them to the base preset
+            ManageReapplyTimer(preset);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError("ApplyAdaptivePreset failed {ex}", ex);
+        }
+    }
+    
     private void ManageReapplyTimer(Preset preset)
     {
         lock (_timerLock)

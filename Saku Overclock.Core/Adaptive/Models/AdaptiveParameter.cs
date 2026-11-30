@@ -23,5 +23,8 @@ public enum AdaptiveParameter : uint
     CpuBoostTimeFast = 1 << 5,
 
     // Undervolting
-    CpuCurveOptimizerUndervoltingLevel = 1 << 6
+    CpuCurveOptimizerUndervoltingLevel = 1 << 6,
+
+    // TDP (STT, shared with dGPU)
+    LaptopPowerLimit = 1 << 7
 }

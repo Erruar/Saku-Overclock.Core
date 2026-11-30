@@ -1,6 +1,7 @@
 ﻿using Microsoft.Extensions.Logging;
 using Microsoft.Win32;
 using Saku_Overclock.Core.Adaptive.Contracts;
+using Saku_Overclock.Core.Adaptive.Features.Power;
 using ZenStates.Core;
 using Saku_Overclock.Shared;
 using Saku_Overclock.Core.Contracts;
@@ -19,6 +20,7 @@ public class CpuService : ICpuService
     private readonly CodeName _codeName;
     private readonly ILogger<CpuService> _logger;
     private readonly IAdaptiveFeatureHost _adaptiveHost;
+    private int _adaptivePlatformReported;
 
     public bool IsAvailable { get; }
 
@@ -373,6 +375,112 @@ public class CpuService : ICpuService
     public double GetCoreMultiplier(int core) => (_cpu?.GetCoreMulti(core) ?? 0) / 10.0;
     public float? GetCpuTemperature() => _cpu?.GetCpuTemperature();
     public double ReturnCpuPowerLimit() => _cpu?.GetSystemPowerLimit()?.PowerLimit ?? -1;
+
+    /// <summary>
+    ///     Service-only: report static power limits to the adaptive TDP feature once.
+    ///     Fused limits are not always available, the feature validates every source itself
+    /// </summary>
+    private void ReportAdaptivePlatformInfo()
+    {
+        if (_cpu == null || Interlocked.Exchange(ref _adaptivePlatformReported, 1) != 0)
+            return;
+
+        try
+        {
+            PboFusedLimits? fused = null;
+            try
+            {
+                fused = _cpu.GetPboFusedLimits();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "PBO fused limits are unavailable");
+            }
+
+            var system = _cpu.GetSystemPowerLimit();
+            var info = CreateAdaptivePlatformInfo(
+                system?.PowerLimit ?? 0,
+                fused?.PowerLimit ?? 0,
+                fused?.SlowLimit ?? 0,
+                fused?.FastLimit ?? 0);
+            _adaptiveHost.Power.SetPlatformInfo(info);
+            _adaptiveHost.Turbo.SetPlatformInfo(info);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to report adaptive power platform info");
+            var info = CreateAdaptivePlatformInfo(0, 0, 0, 0);
+            _adaptiveHost.Power.SetPlatformInfo(info);
+            _adaptiveHost.Turbo.SetPlatformInfo(info);
+        }
+    }
+
+    /// <summary>
+    ///     Current Bristol STAPM limit (percent) from the PM table, 100 (stock) if unavailable.
+    ///     Indexes match SensorIndexResolver.ResolveCpuStapmLimit
+    /// </summary>
+    private uint ReadBristolStapmLimit()
+    {
+        const uint stockPercent = 100;
+        try
+        {
+            RefreshPowerTable();
+            var index = PowerTableVersion switch
+            {
+                0x00130002 or 0x00130004 => 134,
+                0x001300C8 => 137,
+                _ => -1
+            };
+
+            var table = PowerTable;
+            if (index < 0 || index >= table.Length)
+            {
+                return stockPercent;
+            }
+
+            var value = table[index];
+            return float.IsFinite(value) && value is >= 10 and <= 200 ? (uint)Math.Round(value) : stockPercent;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to read Bristol STAPM limit");
+            return stockPercent;
+        }
+    }
+
+    private AdaptivePowerPlatformInfo CreateAdaptivePlatformInfo(double system, double fused, double fusedSlow,
+        double fusedFast)
+    {
+        var generation = GetCodenameGeneration();
+        var cpuName = _cpu?.info.cpuName ?? string.Empty;
+
+        // Same rule as SensorIndexResolver: PM table and SMU semantics must match what sensors report
+        var desktopSemantics = IsPlatformPcByCodename() != false;
+        // Form factor: IsPlatformPc() treats "with Radeon Graphics" as a G suffix, parse the model token instead
+        var desktopModel = IsPlatformPcByCodename() == true || AdaptiveDeviceClassifier.IsDesktopModelName(cpuName);
+
+        var chassis = 0;
+        try
+        {
+            chassis = (int?)SystemInfo.SMBios?.SystemEnclosure?.Type ?? 0;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "SMBIOS enclosure type is unavailable");
+        }
+
+        return new AdaptivePowerPlatformInfo(
+            generation,
+            desktopSemantics,
+            AdaptiveDeviceClassifier.Classify(chassis, cpuName, generation, desktopModel),
+            chassis,
+            cpuName,
+            CpuCodeName,
+            system,
+            fused,
+            fusedSlow,
+            fusedFast);
+    }
     
     /// <summary>
     ///  Проверка доступности андервольтинга
@@ -461,6 +569,7 @@ public class CpuService : ICpuService
         }
         
         // Apply adaptive features
+        ReportAdaptivePlatformInfo();
         _adaptiveHost.Configure(preset);
             
         var generation = GetCodenameGeneration();
@@ -495,6 +604,13 @@ public class CpuService : ICpuService
             || (isBristol && preset.CpuSettings.CpuBoostTimeSlow.IsEnabled))
         {
             var limit = (uint)preset.CpuSettings.CpuSustainedPowerLimit.Value;
+            if (isBristol && !preset.CpuSettings.CpuSustainedPowerLimit.IsEnabled)
+            {
+                // Bristol sets STAPM time only together with the STAPM limit (percent). Only time is requested:
+                // keep the current limit instead of sending a disabled preset value
+                limit = ReadBristolStapmLimit();
+            }
+
             if (isBristol)
                 TryApply("Param_CPU_c2/Text", () => _cpu.SetBristolStapmLimit(limit, (uint)preset.CpuSettings.CpuBoostTimeSlow.Value), [ "Param_CPU_c5/Text"]);
             else

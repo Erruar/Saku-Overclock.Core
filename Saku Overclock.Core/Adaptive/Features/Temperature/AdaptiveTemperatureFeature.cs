@@ -29,11 +29,29 @@ public sealed class AdaptiveTemperatureFeature(AdaptiveTemperatureOptions? optio
     private bool _faulted;
     private bool _hasEmitted;
     private double _lastEmitted;
+    private AdaptiveReason _reason;
  
     public override string Name => "Adaptive temperature limit";
     public override AdaptiveParameter OwnedParameters => AdaptiveParameter.CpuMaximumTemperature;
  
     public string DebugState => $"{_state} limit={_limit:F1} load={_intensity:P0}";
+
+    /// <summary>
+    ///     Idle, Burst, Sustained, Cooldown
+    /// </summary>
+    public string StateName => _state.ToString();
+
+    /// <summary>
+    ///     Last recommended Tctl limit, °C (0 if nothing recommended yet)
+    /// </summary>
+    public double CurrentLimit => _hasEmitted ? _lastEmitted : 0;
+
+    /// <summary>
+    ///     Smoothed load intensity 0..1
+    /// </summary>
+    public double Intensity => _intensity;
+
+    public AdaptiveReason LastReason => _reason;
  
     protected override void OnActivated() => ResetState();
  
@@ -186,6 +204,7 @@ public sealed class AdaptiveTemperatureFeature(AdaptiveTemperatureOptions? optio
     /// </summary>
     private void EmitIfChanged(AdaptivePresetRecommendations output, double value, AdaptiveReason reason)
     {
+        _reason = reason;
         var rounded = Math.Round(value);
         if (_hasEmitted && Math.Abs(rounded - _lastEmitted) < _opt.Hysteresis)
         {

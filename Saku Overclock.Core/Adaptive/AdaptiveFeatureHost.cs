@@ -1,4 +1,5 @@
-﻿using Saku_Overclock.Core.Adaptive.Contracts;
+﻿using Microsoft.Extensions.Logging;
+using Saku_Overclock.Core.Adaptive.Contracts;
 using Saku_Overclock.Core.Adaptive.Features.BoostDuration;
 using Saku_Overclock.Core.Adaptive.Features.Power;
 using Saku_Overclock.Core.Adaptive.Features.Temperature;
@@ -8,17 +9,19 @@ using Saku_Overclock.Shared.Models;
 
 namespace Saku_Overclock.Core.Adaptive;
 
-public sealed class AdaptiveFeatureHost : IAdaptiveFeatureHost
+public sealed class AdaptiveFeatureHost : IAdaptiveFeatureHost, IDisposable
 {
+    private readonly AdaptivePowerTrace _powerTrace = new(AdaptivePowerTrace.DefaultDirectory);
     private Preset? _basePreset;
     private Preset? _issued;
     private long _generation;
 
-    public AdaptiveFeatureHost()
+    public AdaptiveFeatureHost(ILogger<AdaptiveFeatureHost>? logger = null)
     {
         Temperature = new AdaptiveTemperatureFeature();
-        Power = new AdaptivePowerFeature();
-        Turbo = new AdaptiveTurboFeature();
+        Power = new AdaptivePowerFeature(logger: logger, trace: _powerTrace);
+        Turbo = new AdaptiveTurboFeature(logger: logger, trace: _powerTrace);
+        Turbo.UseThermalModel(Power.ThermalModel);
         Undervolt = new AdaptiveUndervoltFeature();
         Features = [Temperature, Power, Turbo, Undervolt];
 
@@ -74,12 +77,16 @@ public sealed class AdaptiveFeatureHost : IAdaptiveFeatureHost
         }
 
         Switch(Temperature, preset.CpuSettings.AutomaticTemperatureManagement.IsEnabled);
+        Power.SetStoredSweetSpot(preset.CpuSettings.AutomaticPowerManagement.Value);
         Switch(Power, preset.CpuSettings.AutomaticPowerManagement.IsEnabled);
+        Turbo.SetStoredValue(preset.CpuSettings.AutomaticTurboManagement.Value);
         Switch(Turbo, preset.CpuSettings.AutomaticTurboManagement.IsEnabled);
         Switch(Undervolt, preset.CurveOptimizerOptions.AutomaticCurveOptimizerManagement.IsEnabled);
     }
 
     public void MarkIssued(Preset clone) => Volatile.Write(ref _issued, clone);
+
+    public void Dispose() => _powerTrace.Dispose();
 
     private static void Switch(IAdaptiveFeature feature, bool enabled)
     {

@@ -14,6 +14,13 @@ public interface IApplyerService : IDisposable
     Task ApplyPreset(Preset preset, bool saveInfo = false);
 
     /// <summary>
+    ///     Применить пресет, сформированный адаптивными функциями. Без уведомлений клиентов
+    ///     (иначе UI перезагружает страницы на каждое изменение лимитов), но с таймером переприменения
+    /// </summary>
+    /// <param name="preset">Клон пользовательского пресета с рекомендациями</param>
+    Task ApplyAdaptivePreset(Preset preset);
+
+    /// <summary>
     ///     Применяет ранее применённые настройки, при запуске приложения
     /// </summary>
     /// <returns>Результат выполнения задачи</returns>

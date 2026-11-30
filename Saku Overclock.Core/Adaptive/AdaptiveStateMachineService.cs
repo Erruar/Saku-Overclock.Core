@@ -12,13 +12,19 @@ namespace Saku_Overclock.Core.Adaptive;
 public sealed class AdaptiveStateMachineService(
     IAdaptiveFeatureHost host,
     IApplyerService applyer,
+    IPresetManagerService presetManager,
     ILogger<AdaptiveStateMachineService> logger) : IAdaptiveStateMachineService
 {
+    private int _persistedSweetSpotVersion = -1;
+    private string? _persistedPresetId;
+    private int _persistedTurboVersion = -1;
+    private string? _persistedTurboPresetId;
     private const double TickSeconds = 0.3;
     private const double MaxDtSeconds = 2.0; // после сна/паузы не даём функциям «прыгнуть»
  
     private readonly AdaptivePresetRecommendations _tick = new(); // Tick recommendations
     private readonly AdaptivePresetRecommendations _applied = new(); // Overlapped on preset
+    private AdaptiveParameter _activeOwned; // Parameters owned by active features
     private long _lastTimestamp;
     private long _seenGeneration = -1;
     private bool _dirty;
@@ -59,6 +65,7 @@ public sealed class AdaptiveStateMachineService(
             }
  
             _tick.Clear();
+            var activeOwned = AdaptiveParameter.None;
             var features = host.Features;
             for (var i = 0; i < features.Length; i++)
             {
@@ -75,7 +82,12 @@ public sealed class AdaptiveStateMachineService(
  
                 if (!feature.IsActive) // Disable
                     _applied.ClearOwned(feature.OwnedParameters);
+                else
+                    activeOwned |= feature.OwnedParameters;
             }
+
+            _activeOwned = activeOwned;
+            PersistLearnedValues(basePreset);
  
             if (_applied.MergeFrom(_tick))
                 _dirty = true;
@@ -91,6 +103,49 @@ public sealed class AdaptiveStateMachineService(
         }
     }
  
+    /// <summary>
+    ///     Store learned sweet spots (power, boost time) in the applied preset.
+    ///     They are hardware properties, so they are also written into other Auto presets when those are applied
+    /// </summary>
+    private void PersistLearnedValues(Preset basePreset)
+    {
+        Persist(basePreset, host.Power.IsActive, static c => c.AutomaticPowerManagement,
+            host.Power.PersistableSweetSpot, host.Power.SweetSpotVersion,
+            ref _persistedSweetSpotVersion, ref _persistedPresetId, "power sweet spot");
+
+        Persist(basePreset, host.Turbo.IsActive, static c => c.AutomaticTurboManagement,
+            host.Turbo.PersistableValue, host.Turbo.Version,
+            ref _persistedTurboVersion, ref _persistedTurboPresetId, "turbo boost time");
+    }
+
+    private void Persist(Preset basePreset, bool active, Func<PresetCpuSettings, PresetOption<double>> selector,
+        double value, int version, ref int persistedVersion, ref string? persistedPresetId, string name)
+    {
+        var option = selector(basePreset.CpuSettings);
+        if (!active || !option.IsEnabled || !double.IsFinite(value) || Math.Abs(option.Value - value) < 0.25
+            || (version == persistedVersion && basePreset.PresetId == persistedPresetId))
+        {
+            return;
+        }
+
+        persistedVersion = version;
+        persistedPresetId = basePreset.PresetId;
+        option.Value = value; // Clones of the base preset inherit it
+        var presetId = basePreset.PresetId;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (presetManager.UpdateAdaptiveValue(presetId, selector, value))
+                    logger.LogInformation("Adaptive {Name} {Value} saved to preset {Id}", name, value, presetId);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to save adaptive {Name}", name);
+            }
+        });
+    }
+
     private void TryApply(Preset basePreset, long generation)
     {
         
@@ -128,7 +183,7 @@ public sealed class AdaptiveStateMachineService(
             if (host.Generation != generation)
                 return; // While cloning, user could change the preset - dont apply outdated
  
-            await applyer.ApplyPreset(clone).ConfigureAwait(false);
+            await applyer.ApplyAdaptivePreset(clone).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -157,6 +212,16 @@ public sealed class AdaptiveStateMachineService(
             ref var option = ref Slot(preset, parameter);
             option.Value = Clamp(parameter, value);
             option.IsEnabled = true; // Manual parameter is disabled by default in Auto mode. Enable it in the clone
+        }
+
+        // Auto mode: manual values of owned parameters are never sent, even if left enabled in the base preset
+        // (feature may intentionally skip unsupported parameters, e.g. STAPM/Slow/STT on desktop)
+        var skipped = (uint)(_activeOwned & ~recs.Mask);
+        while (skipped != 0)
+        {
+            var bit = skipped & (~skipped + 1);
+            skipped ^= bit;
+            Slot(preset, (AdaptiveParameter)bit).IsEnabled = false;
         }
  
         return ValidatePowerOrder(preset);
@@ -187,8 +252,10 @@ public sealed class AdaptiveStateMachineService(
         AdaptiveParameter.CpuMaximumTemperature => Math.Clamp(value, 50, 100),
         AdaptiveParameter.CpuSustainedPowerLimit
             or AdaptiveParameter.CpuActualPowerLimit
-            or AdaptiveParameter.CpuAveragePowerLimit => Math.Clamp(value, 1, 300),
-        AdaptiveParameter.CpuBoostTimeSlow or AdaptiveParameter.CpuBoostTimeFast => Math.Clamp(value, 0, 1000),
+            or AdaptiveParameter.CpuAveragePowerLimit
+            or AdaptiveParameter.LaptopPowerLimit => Math.Clamp(value, 1, 300),
+        AdaptiveParameter.CpuBoostTimeSlow => Math.Clamp(value, 1, 3000), // Passive chassis vendors use up to 2500 s
+        AdaptiveParameter.CpuBoostTimeFast => Math.Clamp(value, 1, 100),
         AdaptiveParameter.CpuCurveOptimizerUndervoltingLevel => Math.Clamp(value, -50, 30),
         _ => value
     };
@@ -211,6 +278,8 @@ public sealed class AdaptiveStateMachineService(
                 return ref p.CpuSettings.CpuBoostTimeFast;
             case AdaptiveParameter.CpuCurveOptimizerUndervoltingLevel:
                 return ref p.CurveOptimizerOptions.CpuCurveOptimizerUndervoltingLevel;
+            case AdaptiveParameter.LaptopPowerLimit:
+                return ref p.CpuSettings.LaptopPowerLimit;
             default:
                 throw new ArgumentOutOfRangeException(nameof(parameter), parameter, null);
         }

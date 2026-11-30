@@ -15,6 +15,7 @@ public class BackgroundDataUpdater(IDataProvider? dataProvider,
     ISharedMemoryWriterService sharedMemoryWriter,
     IRawSharedMemoryWriterService rawSharedMemoryWriter,
     IAdaptiveStateMachineService adaptiveStateMachine,
+    IAdaptiveMetricsWriterService adaptiveMetrics,
     ILogger<BackgroundDataUpdater> logger) : IBackgroundDataUpdater
 {
     private CancellationTokenSource? _cts;
@@ -119,6 +120,7 @@ public class BackgroundDataUpdater(IDataProvider? dataProvider,
                         = GetNvidiaGpuDynamicInfo();
                     
                     adaptiveStateMachine.Update(in _sensorsInformation);
+                    adaptiveMetrics.Update();
 
                     DataUpdated?.Invoke(this, _sensorsInformation);
 
