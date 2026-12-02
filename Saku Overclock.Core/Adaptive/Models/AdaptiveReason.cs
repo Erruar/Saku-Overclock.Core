@@ -18,5 +18,15 @@ public enum AdaptiveReason : byte
     CurrentBound,
     CoolingBound,
     SweetSpot,
-    Calibration
+    Calibration,
+
+    /// <summary>
+    ///     Undervolt: a level that is being tested for stability
+    /// </summary>
+    Stability,
+
+    /// <summary>
+    ///     Undervolt: rollback to a safe value after an error
+    /// </summary>
+    Safety
 }

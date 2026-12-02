@@ -2,6 +2,8 @@
 using Microsoft.Win32;
 using Saku_Overclock.Core.Adaptive.Contracts;
 using Saku_Overclock.Core.Adaptive.Features.Power;
+using Saku_Overclock.Core.Adaptive.Features.Undervolting;
+using Saku_Overclock.Core.Adaptive.Models;
 using ZenStates.Core;
 using Saku_Overclock.Shared;
 using Saku_Overclock.Core.Contracts;
@@ -20,13 +22,22 @@ public class CpuService : ICpuService
     private readonly CodeName _codeName;
     private readonly ILogger<CpuService> _logger;
     private readonly IAdaptiveFeatureHost _adaptiveHost;
+    private readonly ISafeGuardsService _safeGuardsService;
     private int _adaptivePlatformReported;
+
+    /// <summary>
+    ///     Slot (index in CurveOptimizerCores) to physical core map, built from the APOB table once
+    /// </summary>
+    private readonly List<AdaptiveUndervoltSlot> _undervoltSlots = [];
+    private readonly Lock _undervoltSlotsLock = new();
 
     public bool IsAvailable { get; }
 
-    public CpuService(IAdaptiveFeatureHost adaptiveHost, ILogger<CpuService> logger)
+    public CpuService(IAdaptiveFeatureHost adaptiveHost, ISafeGuardsService safeGuardsService,
+        ILogger<CpuService> logger)
     {
         _adaptiveHost = adaptiveHost;
+        _safeGuardsService = safeGuardsService;
         _logger = logger;
         
         try
@@ -405,6 +416,8 @@ public class CpuService : ICpuService
                 fused?.FastLimit ?? 0);
             _adaptiveHost.Power.SetPlatformInfo(info);
             _adaptiveHost.Turbo.SetPlatformInfo(info);
+
+            ReportAdaptiveUndervoltCapabilities();
         }
         catch (Exception ex)
         {
@@ -412,6 +425,181 @@ public class CpuService : ICpuService
             var info = CreateAdaptivePlatformInfo(0, 0, 0, 0);
             _adaptiveHost.Power.SetPlatformInfo(info);
             _adaptiveHost.Turbo.SetPlatformInfo(info);
+        }
+    }
+
+    /// <summary>
+    ///     Curve Optimizer capabilities for the adaptive undervolt: the feature has no SMU access, so
+    ///     command availability, the physical core map and the write/read delegates all come from here.
+    ///     Logged in full: availability differs between firmware versions and must be visible in the log
+    /// </summary>
+    private void ReportAdaptiveUndervoltCapabilities()
+    {
+        if (_cpu?.smu is not { } smu)
+        {
+            return;
+        }
+
+        EnsureUndervoltSlots();
+
+        var mp1Set = smu.Mp1Smu?.SMU_MSG_SetDldoPsmMargin ?? 0;
+        var rsmuSet = smu.Rsmu?.SMU_MSG_SetDldoPsmMargin ?? 0;
+        var readCommand = smu.Rsmu?.SMU_MSG_GetDldoPsmMargin ?? 0;
+        var hasCoreMap = _cpu.info.apob?.CoreMap?.Cores is { Count: > 0 };
+
+        OcCaps ocCaps;
+        try
+        {
+            ocCaps = _cpu.GetOverclockingCaps();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "GetOverclockingCaps failed, undervolt availability relies on the SMU commands");
+            ocCaps = new  OcCaps(0);
+        }
+        
+        uint ocCapsRaw;
+        unsafe
+        {
+            ocCapsRaw = *(uint*)&ocCaps;
+        }
+
+        var cpuName = _cpu.info.cpuName ?? string.Empty;
+        var setAvailable = mp1Set > 0 || rsmuSet > 0;
+        var setCmd = mp1Set > 0 ? $"MP1 0x{mp1Set:X}" : rsmuSet > 0 ? $"RSMU 0x{rsmuSet:X}" : "none";
+        var readCmd = readCommand > 0 ? $"0x{readCommand:X}" : "none";
+        var notes = $"set cmd {setCmd}, readback cmd {readCmd}, PBO bit {(ocCaps[OcCapabilities.PboAvailable] ? "set" : "clear")}";
+
+        _logger.LogInformation("Adaptive undervolt capabilities: {Notes}, {Slots} slots ({Map})",
+            notes, _undervoltSlots.Count, hasCoreMap ? "APOB" : "index math");
+
+        var capabilities = new AdaptiveUndervoltCapabilities(
+            Generation: GetCodenameGeneration(),
+            CodeName: CpuCodeName,
+            CpuName: cpuName,
+            IsDesktop: IsPlatformPcByCodename() != false,
+            IsX3D: cpuName.Contains("X3D", StringComparison.OrdinalIgnoreCase),
+            PhysicalCores: (int)PhysicalCores,
+            ThreadsPerCore: Smt ? 2 : 1,
+            PerCoreCommand: setAvailable && _undervoltSlots.Count > 0,
+            AllCoreCommand: setAvailable,
+            ReadBackAvailable: readCommand > 0,
+            HasCoreMap: hasCoreMap,
+            OcCapsRaw: ocCapsRaw,
+            Notes: notes,
+            Slots: _undervoltSlots)
+        {
+            ReadSlot = ReadCurveOptimizerSlot,
+            WriteSlot = WriteCurveOptimizerSlot,
+            PreviousSessionCrashed = _safeGuardsService.PreviousSessionCrashed
+        };
+
+        _adaptiveHost.Undervolt.SetCapabilities(capabilities);
+    }
+
+    /// <summary>
+    ///     Slot (the index in the CurveOptimizerCores array) to physical core map. The APOB table gives the
+    ///     physical CCD, CCX and core of every enabled core in OS order, so 16-core CCDs (Krackan), disabled
+    ///     cores and X3D layouts map correctly; the index math (8 cores per CCD) is only a fallback
+    /// </summary>
+    private void EnsureUndervoltSlots()
+    {
+        lock (_undervoltSlotsLock)
+        {
+            if (_undervoltSlots.Count > 0 || _cpu is not { } cpu)
+            {
+                return;
+            }
+
+            const int maxSlots = AdaptiveParameterExtensions.CurveOptimizerSlotCount;
+            var threads = Smt ? 2 : 1;
+            var map = cpu.info.apob?.CoreMap;
+
+            if (map?.Cores is { Count: > 0 } cores)
+            {
+                var groups = new Dictionary<(int Ccd, int Ccx), int>();
+                for (var i = 0; i < cores.Count && i < maxSlots; i++)
+                {
+                    var core = cores[i];
+                    var group = groups.TryGetValue((core.PhysicalCcd, core.PhysicalCcx), out var known)
+                        ? known
+                        : groups.Count;
+                    groups[(core.PhysicalCcd, core.PhysicalCcx)] = group;
+
+                    _undervoltSlots.Add(new AdaptiveUndervoltSlot(
+                        i,
+                        core.PhysicalCcd,
+                        core.PhysicalCore,
+                        cpu.MakeCoreMask((uint)core.PhysicalCore, (uint)core.PhysicalCcd, (uint)core.PhysicalCcx),
+                        core.LogicalIndex,
+                        group));
+                }
+
+                return;
+            }
+
+            var physical = (int)Math.Min((uint)maxSlots, PhysicalCores);
+            for (var i = 0; i < physical; i++)
+            {
+                var ccd = i / 8;
+                var core = i % 8;
+                _undervoltSlots.Add(new AdaptiveUndervoltSlot(
+                    i, ccd, core, cpu.MakeCoreMask((uint)core, (uint)ccd, 0), i * threads, ccd));
+            }
+        }
+    }
+
+    /// <summary>
+    ///     Current margin of a slot from the SMU, only where a Get command exists (the encoding is the
+    ///     signed 16-bit margin of the Set command)
+    /// </summary>
+    private int? ReadCurveOptimizerSlot(int slot)
+    {
+        if ((_cpu?.smu?.Rsmu?.SMU_MSG_GetDldoPsmMargin ?? 0) == 0)
+        {
+            return null;
+        }
+
+        EnsureUndervoltSlots();
+        if (slot < 0 || slot >= _undervoltSlots.Count)
+        {
+            return null;
+        }
+
+        var raw = _cpu.GetPsmMarginSingleCore(_undervoltSlots[slot].Mask);
+        if (raw is not { } value)
+        {
+            return null;
+        }
+
+        return (value & 0x100000) != 0 ? -(int)(value & 0xffff) : (int)(value & 0xffff);
+    }
+
+    /// <summary>
+    ///     Direct SMU margin write for the availability probe. Slot -1 is the all-core command
+    /// </summary>
+    private bool WriteCurveOptimizerSlot(int slot, int margin)
+    {
+        if (_cpu is not { } cpu)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (slot == AdaptiveUndervoltFeature.AllCoreSlot)
+            {
+                return cpu.SetPsmMarginAllCores(margin);
+            }
+
+            EnsureUndervoltSlots();
+            return slot >= 0 && slot < _undervoltSlots.Count &&
+                   cpu.SetPsmMarginSingleCore(_undervoltSlots[slot].Mask, margin);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Curve Optimizer write failed (slot {Slot}, margin {Margin})", slot, margin);
+            return false;
         }
     }
 
@@ -792,6 +980,8 @@ public class CpuService : ICpuService
             var coreSettings =
                 preset.CurveOptimizerAdvancedOptions.CurveOptimizerCores;
 
+            EnsureUndervoltSlots();
+
             var coreCount = Math.Min(
                 PhysicalCores,
                 Math.Min(
@@ -804,15 +994,29 @@ public class CpuService : ICpuService
 
                 var margin = Convert.ToInt32(coreSettings.Value[i]);
 
-                var ccd = (uint)(i / 8);
-                var core = (uint)(i % 8);
+                // The physical position of the slot: the APOB map when present (16-core CCDs, disabled cores),
+                // index math only as a fallback
+                uint ccd, core, mask;
+                lock (_undervoltSlotsLock)
+                {
+                    if (i < _undervoltSlots.Count)
+                    {
+                        ccd = (uint)_undervoltSlots[i].Ccd;
+                        core = (uint)_undervoltSlots[i].Core;
+                        mask = _undervoltSlots[i].Mask;
+                    }
+                    else
+                    {
+                        ccd = (uint)(i / 8);
+                        core = (uint)(i % 8);
+                        mask = _cpu.MakeCoreMask(core, ccd, 0);
+                    }
+                }
 
                 TryApply(
                     $"Param_CPU_CO_CCD{ccd}_{core}/Text",
                     () => _cpu.SetPsmMarginSingleCore(
-                        core,
-                        ccd,
-                        0,
+                        mask,
                         margin) ? SMU.Status.OK : SMU.Status.CMD_REJECTED_PREREQ, [ "Param_CCD1_CO_Section/Text" ]);
                 
             }

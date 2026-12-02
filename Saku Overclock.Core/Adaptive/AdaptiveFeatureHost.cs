@@ -22,7 +22,7 @@ public sealed class AdaptiveFeatureHost : IAdaptiveFeatureHost, IDisposable
         Power = new AdaptivePowerFeature(logger: logger, trace: _powerTrace);
         Turbo = new AdaptiveTurboFeature(logger: logger, trace: _powerTrace);
         Turbo.UseThermalModel(Power.ThermalModel);
-        Undervolt = new AdaptiveUndervoltFeature();
+        Undervolt = new AdaptiveUndervoltFeature(logger: logger, trace: _powerTrace);
         Features = [Temperature, Power, Turbo, Undervolt];
 
         // Options do not overlap
@@ -86,7 +86,16 @@ public sealed class AdaptiveFeatureHost : IAdaptiveFeatureHost, IDisposable
 
     public void MarkIssued(Preset clone) => Volatile.Write(ref _issued, clone);
 
-    public void Dispose() => _powerTrace.Dispose();
+    /// <summary>
+    ///     Service is stopping: the undervolt journal must be closed, otherwise the next session
+    ///     reads a normal shutdown as a system crash and rolls the margins back for nothing
+    /// </summary>
+    public void Dispose()
+    {
+        Undervolt.Shutdown();
+        Undervolt.Dispose();
+        _powerTrace.Dispose();
+    }
 
     private static void Switch(IAdaptiveFeature feature, bool enabled)
     {

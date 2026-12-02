@@ -208,6 +208,13 @@ public sealed class AdaptiveStateMachineService(
             {
                 continue;
             }
+
+            var coSlot = parameter.CurveOptimizerSlotIndex();
+            if (coSlot >= 0)
+            {
+                SetCurveOptimizerSlot(preset, coSlot, Math.Clamp(Math.Round(value), -50, 30), true);
+                continue;
+            }
  
             ref var option = ref Slot(preset, parameter);
             option.Value = Clamp(parameter, value);
@@ -221,12 +228,52 @@ public sealed class AdaptiveStateMachineService(
         {
             var bit = skipped & (~skipped + 1);
             skipped ^= bit;
-            Slot(preset, (AdaptiveParameter)bit).IsEnabled = false;
+            var parameter = (AdaptiveParameter)bit;
+            var coSlot = parameter.CurveOptimizerSlotIndex();
+            if (coSlot >= 0)
+            {
+                SetCurveOptimizerSlot(preset, coSlot, 0, false);
+                continue;
+            }
+
+            Slot(preset, parameter).IsEnabled = false;
+        }
+
+        // Per core values are applied only in per core mode
+        if ((recs.Mask & AdaptiveParameter.CurveOptimizerSlots) != 0)
+        {
+            var mode = preset.CurveOptimizerAdvancedOptions.CurveOptimizerPreferredMode;
+            mode.IsEnabled = true;
+            mode.Value = 1;
         }
  
         return ValidatePowerOrder(preset);
     }
  
+    /// <summary>
+    ///     Per core Curve Optimizer slot in the clone. Old presets have 15 element arrays, a 16 core CPU needs 16
+    /// </summary>
+    private static void SetCurveOptimizerSlot(Preset preset, int slot, double value, bool enabled)
+    {
+        var cores = preset.CurveOptimizerAdvancedOptions.CurveOptimizerCores;
+        const int size = AdaptiveParameterExtensions.CurveOptimizerSlotCount;
+        if (cores.IsEnabled is not { Length: >= size } || cores.Value is not { Length: >= size })
+        {
+            var isEnabled = new bool[size];
+            var values = new double[size];
+            cores.IsEnabled?.AsSpan(0, Math.Min(cores.IsEnabled.Length, size)).CopyTo(isEnabled);
+            cores.Value?.AsSpan(0, Math.Min(cores.Value.Length, size)).CopyTo(values);
+            cores.IsEnabled = isEnabled;
+            cores.Value = values;
+        }
+
+        cores.IsEnabled[slot] = enabled;
+        if (enabled)
+        {
+            cores.Value[slot] = value;
+        }
+    }
+
     /// <summary>
     ///     Check for inconsistencies. Sustained ≤ Average ≤ Actual
     /// </summary>

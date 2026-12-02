@@ -26,5 +26,32 @@ public enum AdaptiveParameter : uint
     CpuCurveOptimizerUndervoltingLevel = 1 << 6,
 
     // TDP (STT, shared with dGPU)
-    LaptopPowerLimit = 1 << 7
+    LaptopPowerLimit = 1 << 7,
+
+    // Undervolting per core: physical slot = CCD * 8 + core (same as CurveOptimizerCores in the preset)
+    CurveOptimizerSlot0 = 1 << 8,
+    CurveOptimizerSlot15 = 1u << 23,
+    CurveOptimizerSlots = 0xFFFFu << 8
+}
+
+public static class AdaptiveParameterExtensions
+{
+    public const int CurveOptimizerSlotCount = 16;
+
+    public static AdaptiveParameter CurveOptimizerSlot(int slot) =>
+        slot is >= 0 and < CurveOptimizerSlotCount
+            ? (AdaptiveParameter)(1u << (8 + slot))
+            : throw new ArgumentOutOfRangeException(nameof(slot));
+
+    /// <returns>Slot index, -1 if the parameter is not a per core Curve Optimizer slot</returns>
+    public static int CurveOptimizerSlotIndex(this AdaptiveParameter parameter)
+    {
+        var bits = (uint)parameter;
+        if ((parameter & AdaptiveParameter.CurveOptimizerSlots) != parameter || bits == 0 || (bits & (bits - 1)) != 0)
+        {
+            return -1;
+        }
+
+        return System.Numerics.BitOperations.TrailingZeroCount(bits) - 8;
+    }
 }

@@ -17,11 +17,16 @@ public sealed class AdaptivePowerTrace : IDisposable
         "slope,resistance,samples,sustainable,idle_power,sweet_spot,boost_used,calibration,floor,ceiling," +
         "throttle,reason,applied";
 
+    public const string UndervoltCsvHeader =
+        "time,stage,phase,mode,core,level,cores(stable;floor;cap;done;failures/),confirm,boost_s,low_s,probes,whea,crashes";
+
     private readonly string _csvPath;
     private readonly string _logPath;
+    private readonly string _undervoltCsvPath;
     private readonly Lock _lock = new();
     private StreamWriter? _csv;
     private StreamWriter? _log;
+    private StreamWriter? _undervoltCsv;
     private bool _disabled;
     private double _sinceFlush;
 
@@ -29,6 +34,7 @@ public sealed class AdaptivePowerTrace : IDisposable
     {
         _csvPath = Path.Combine(directory, "AdaptivePower.csv");
         _logPath = Path.Combine(directory, "AdaptivePower.log");
+        _undervoltCsvPath = Path.Combine(directory, "AdaptiveUndervolt.csv");
     }
 
     public static string DefaultDirectory => Path.Combine(
@@ -63,8 +69,38 @@ public sealed class AdaptivePowerTrace : IDisposable
         }
     }
 
-    public void Event(string message)
+    /// <summary>
+    ///     Undervolt calibration samples: separate file, the columns have nothing in common with power tuning
+    /// </summary>
+    public void UndervoltSample(string line, double dt)
     {
+        lock (_lock)
+        {
+            if (_disabled)
+            {
+                return;
+            }
+
+            try
+            {
+                _undervoltCsv ??= Open(_undervoltCsvPath, UndervoltCsvHeader);
+                _undervoltCsv.WriteLine(line);
+                _sinceFlush += dt;
+                if (_sinceFlush >= FlushIntervalSeconds)
+                {
+                    _sinceFlush = 0;
+                    _undervoltCsv.Flush();
+                    _undervoltCsv = RotateIfNeeded(_undervoltCsv, _undervoltCsvPath, UndervoltCsvHeader);
+                }
+            }
+            catch
+            {
+                Disable();
+            }
+        }
+    }
+
+    public void Event(string message)    {
         lock (_lock)
         {
             if (_disabled)
@@ -94,6 +130,7 @@ public sealed class AdaptivePowerTrace : IDisposable
             {
                 _csv?.Flush();
                 _log?.Flush();
+                _undervoltCsv?.Flush();
             }
             catch
             {
@@ -165,6 +202,7 @@ public sealed class AdaptivePowerTrace : IDisposable
         {
             _csv?.Dispose();
             _log?.Dispose();
+            _undervoltCsv?.Dispose();
         }
         catch
         {
@@ -173,5 +211,6 @@ public sealed class AdaptivePowerTrace : IDisposable
 
         _csv = null;
         _log = null;
+        _undervoltCsv = null;
     }
 }

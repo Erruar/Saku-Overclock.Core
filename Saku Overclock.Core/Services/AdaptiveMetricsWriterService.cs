@@ -94,6 +94,36 @@ public sealed unsafe class AdaptiveMetricsWriterService : IAdaptiveMetricsWriter
             d->TurboVendorFastTime = turbo.VendorFastTime;
         }
 
+        var undervolt = _host.Undervolt.GetMetrics();
+        d->UndervoltActive = undervolt.IsActive;
+        if (undervolt.IsActive)
+        {
+            Write(undervolt.Stage, d->UndervoltStage);
+            Write(undervolt.Phase, d->UndervoltPhase);
+            Write(undervolt.Mode, d->UndervoltMode);
+            Write(undervolt.Status, d->UndervoltStatus);
+
+            // The stats come from the feature (they include the all-core pseudo slot), the array is per slot
+            d->UndervoltAppliedMin = undervolt.AppliedMin;
+            d->UndervoltAppliedMax = undervolt.AppliedMax;
+            d->UndervoltAppliedAvg = undervolt.AppliedAvg;
+            d->UndervoltAppliedCount = undervolt.AppliedCount;
+            for (var i = 0; i < undervolt.Slots.Length && i < 16; i++)
+            {
+                d->UndervoltSlots[i] = undervolt.Slots[i];
+            }
+
+            d->UndervoltTestedSlot = undervolt.TestedSlot;
+            d->UndervoltTestedLevel = undervolt.TestedLevel;
+            d->UndervoltConfirmSeconds = undervolt.ConfirmSeconds;
+            d->UndervoltConfirmProgress = undervolt.ConfirmProgress;
+            d->UndervoltFailures = undervolt.Failures;
+            d->UndervoltWheaErrors = undervolt.WheaErrors;
+            d->UndervoltCrashes = undervolt.Crashes;
+            d->UndervoltVerified = undervolt.Verified;
+            d->UndervoltOcCapsRaw = undervolt.OcCapsRaw;
+        }
+
         Thread.MemoryBarrier();
         d->Iteration++; // Even: consistent
         d->IterationEnd = d->Iteration;
