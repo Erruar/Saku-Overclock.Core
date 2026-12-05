@@ -24,7 +24,7 @@ public class ApplyerService(
         _applyDebounceCts; // Токен отмены для отмены применения пресета при помощи горячих клавиш
 
     private readonly Lock _applyDebounceLock = new(); // lock-объект для применения пресета при помощи горячих клавиш
-    private int _pendingCustomPresetIndex = -1; // Индекс кастомного пресета для применения
+    private int _pendingPresetIndex = -1; // Индекс пресета для применения
     private bool _restorePending;
     
     private string _selectedPreset = "Unknown"; // Применённый пресет
@@ -109,14 +109,14 @@ public class ApplyerService(
         _restorePending = true;
     }
 
-    public PresetId SwitchNextPreset()
+    public PresetId SwitchNextPreset(PresetCycleScope scope)
     {
-        var presetId = presetManager.GetNextPreset();
+        var presetId = presetManager.GetNextPreset(scope);
         if (!string.IsNullOrEmpty(presetId.PresetName))
         {
             lock (_applyDebounceLock)
             {
-                _pendingCustomPresetIndex = presetId.PresetIndex;
+                _pendingPresetIndex = presetId.PresetIndex;
             }
             ScheduleApplyPreset();
         }
@@ -141,18 +141,18 @@ public class ApplyerService(
                 try
                 {
                     await Task.Delay(1500, token);
-                    int customIndex;
+                    int presetIndex;
 
                     lock (_applyDebounceLock)
                     {
-                        customIndex = _pendingCustomPresetIndex;
+                        presetIndex = _pendingPresetIndex;
                         presetManager.ResetPresetStateAfterApply();
                     }
 
-                    if (customIndex >= 0 && customIndex < presetManager.Presets.Length)
+                    if (presetIndex >= 0 && presetIndex < presetManager.Presets.Length)
                     {
-                        settingsService.Preset = customIndex;
-                        await ApplyPreset(presetManager.Presets[customIndex]);
+                        settingsService.Preset = presetIndex;
+                        await ApplyPreset(presetManager.Presets[presetIndex]);
                     }
                 }
                 catch (TaskCanceledException) { /* Игнорируем отмену */ }

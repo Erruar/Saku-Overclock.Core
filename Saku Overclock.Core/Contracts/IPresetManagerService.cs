@@ -59,10 +59,11 @@ public interface IPresetManagerService
     bool UpdateAdaptiveValue(string presetId, Func<PresetCpuSettings, PresetOption<double>> option, double value);
 
     /// <summary>
-    ///     Выдаст информацию о следующем кастомном пресете (используется в горячих клавишах)
+    ///     Выдаст информацию о следующем пресете выбранной категории (используется в горячих клавишах)
     /// </summary>
-    /// <returns>Конфигурация следующего кастомного пресета</returns>
-    PresetId GetNextPreset();
+    /// <param name="scope">Категория пресетов: свои (пользовательские) или шаблонные</param>
+    /// <returns>Конфигурация следующего пресета</returns>
+    PresetId GetNextPreset(PresetCycleScope scope);
     
     /// <summary>
     ///     Удалить виртуальное состояние применённого пресета после применения горячими клавишами

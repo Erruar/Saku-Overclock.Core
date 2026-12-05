@@ -5,22 +5,6 @@ using Saku_Overclock.Shared.Models.PresetSettings;
 
 namespace Saku_Overclock.Core.Services;
 
-public enum OptimizationLevel
-{
-    Basic, // Только безопасные настройки
-    Standard, // Стандартные настройки
-    Deep // Стандартные + Андервольтинг + Агрессивные настройки
-}
-
-public enum PresetType
-{
-    Min,
-    Eco,
-    Balance,
-    Speed,
-    Max
-}
-
 public class PresetMetrics
 {
     public int PerformanceScore

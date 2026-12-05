@@ -1,6 +1,7 @@
 ﻿using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Saku_Overclock.Core.Contracts;
+using Saku_Overclock.Core.Helpers;
 using Saku_Overclock.Shared;
 using Saku_Overclock.Shared.Ipc;
 
@@ -12,6 +13,8 @@ public class CoreIpcHandlers(
     IApplyerService applyer,
     IOcFinderService ocFinder,
     IBackgroundDataUpdater dataUpdater,
+    IPresetManagerService presetManager,
+    IPremadePresetManagementService premadePresets,
     ILogger<CoreIpcHandlers> logger,
     IpcHub hub)
 {
@@ -115,6 +118,35 @@ public class CoreIpcHandlers(
         hub.RegisterHandler("Get_Is_Battery_Unavailable", (cmd, _) =>
             Task.FromResult(Ok(cmd.Id, JsonSerializer.Serialize(dataUpdater.IsBatteryUnavailable(), IpcJsonContext.Default.Boolean))));
 
+        hub.RegisterHandler("Add_Premade_Preset", async (cmd, ct) =>
+        {
+            var req = JsonSerializer.Deserialize(cmd.Payload, IpcJsonContext.Default.AddPremadePresetRequest);
+            if (req is null) return Fail(cmd.Id, "Bad payload");
+
+            if (!Enum.IsDefined(req.Type) || !Enum.IsDefined(req.Level))
+                return Fail(cmd.Id, "Invalid template parameters");
+
+            try
+            {
+                var preset = premadePresets.CreateTemplatePreset(req.Type, req.Level, req.AdaptiveSmart);
+                preset.PresetName = req.PresetName;
+                preset.PresetDesc = req.PresetDesc;
+                preset.PresetIcon = req.PresetIcon;
+
+                presetManager.AddPresetInternal(preset);
+                presetManager.SaveSettings();
+
+                var payload = JsonSerializer.Serialize(presetManager.Presets, IpcJsonContext.Default.PresetArray);
+                await hub.BroadcastEventAsync("PresetManager_PresetsChanged", payload, ct);
+                return Ok(cmd.Id, payload);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "AddPremadePreset failed");
+                return Fail(cmd.Id, ex.Message);
+            }
+        });
+
         hub.RegisterHandler("Apply_Preset", async (cmd, _) =>
         {
             var req = JsonSerializer.Deserialize(cmd.Payload, IpcJsonContext.Default.ApplyPresetRequest);
@@ -136,7 +168,8 @@ public class CoreIpcHandlers(
         {
             try
             {
-                var next = applyer.SwitchNextPreset();
+                var scope = PresetScopeReader.Read(cmd.Payload);
+                var next = applyer.SwitchNextPreset(scope);
                 return Task.FromResult(Ok(cmd.Id, JsonSerializer.Serialize(next, IpcJsonContext.Default.PresetId)));
             }
             catch (Exception ex)

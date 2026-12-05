@@ -1,6 +1,7 @@
 ﻿using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Saku_Overclock.Core.Contracts;
+using Saku_Overclock.Core.Helpers;
 using Saku_Overclock.Shared;
 using Saku_Overclock.Shared.Contracts;
 using Saku_Overclock.Shared.Ipc;
@@ -20,8 +21,10 @@ public class PresetManagerService(IFileService fileService,
     private readonly string _applicationDataFolder = Path.Combine(LocalAppData, FolderPath);
     private readonly Lock _lock = new();
 
-    private int _virtualCustomPresetIndex = -1;
-    private bool _isVirtualStateActive;
+    // Позиция переключения для каждой категории пресетов (индекс - PresetCycleScope)
+    private static readonly int ScopeCount = Enum.GetValues<PresetCycleScope>().Length;
+    private readonly int[] _virtualPresetIndex = Enumerable.Repeat(-1, ScopeCount).ToArray();
+    private readonly bool[] _isVirtualStateActive = new bool[ScopeCount];
 
     public Preset[] Presets { get; set; } = [];
 
@@ -119,60 +122,39 @@ public class PresetManagerService(IFileService fileService,
         return true;
     }
 
-    public PresetId GetNextPreset()
+    public PresetId GetNextPreset(PresetCycleScope scope)
     {
         try
         {
-            if (Presets.Length == 0)
-            {
-                logger.LogError("No custom presets available");
-                return new PresetId
-                {
-                    PresetName = "Balance",
-                    PresetDesc = string.Empty,
-                    PresetIcon = "\uE783",
-                    PresetIndex = -1
-                };
+            Preset[] presets;
+            lock (_lock) presets = Presets;
 
+            var pool = GetPresetPool(presets, scope);
+            if (pool.Count == 0)
+            {
+                logger.LogError("No {Scope} presets available", scope);
+                return UnavailablePresetId;
             }
 
-            int nextPresetIndex;
-            // Определяем текущую позицию
+            // Определяем текущую позицию переключения этой категории
+            var state = (int)scope;
+            var position = _isVirtualStateActive[state] && _virtualPresetIndex[state] >= 0
+                ? pool.IndexOf(_virtualPresetIndex[state]) // Позиция после предыдущего нажатия этой клавиши
+                : pool.IndexOf(appSettings.Preset); // Применённый пресет, -1 если он другой категории
 
-            if (_isVirtualStateActive && _virtualCustomPresetIndex >= 0)
-                nextPresetIndex = (_virtualCustomPresetIndex + 1) % Presets.Length;
-            else
-            {
-                if (appSettings.Preset == -1)
-                {
-                    // Сейчас активен готовый пресет - начинаем с первого кастомного
-                    nextPresetIndex = 0;
-                    _virtualCustomPresetIndex = -1; // Чтобы следующий был 0
-                }
-                else
-                {
-                    // Уже выбран кастомный пресет
-                    nextPresetIndex = (appSettings.Preset + 1) % Presets.Length;
-                    _virtualCustomPresetIndex = appSettings.Preset;
-                }
-                _isVirtualStateActive = true;
-            }
+            var nextPresetIndex = pool[(position + 1) % pool.Count];
 
             // Обновляем виртуальную позицию
-            _virtualCustomPresetIndex = nextPresetIndex;
+            _virtualPresetIndex[state] = nextPresetIndex;
+            _isVirtualStateActive[state] = true;
 
-            // Проверяем корректность индекса и данных пресета
-            if (nextPresetIndex >= 0 && nextPresetIndex < Presets.Length &&
-                !string.IsNullOrEmpty(Presets[nextPresetIndex].PresetName))
+            var preset = presets[nextPresetIndex];
+            if (!string.IsNullOrEmpty(preset.PresetName))
             {
-                var preset = Presets[nextPresetIndex];
-                var presetName = preset.PresetName; 
-                var presetDesc = preset.PresetDesc;
-                
                 return new PresetId
                 {
-                    PresetName = presetName,
-                    PresetDesc = presetDesc,
+                    PresetName = preset.PresetName,
+                    PresetDesc = preset.PresetDesc,
                     PresetIcon = preset.PresetIcon,
                     PresetIndex = nextPresetIndex
                 };
@@ -181,22 +163,41 @@ public class PresetManagerService(IFileService fileService,
         }
         catch (Exception ex)
         {
-            logger.LogError("Error getting next custom preset: {ex.Message}",  ex.Message);
+            logger.LogError("Error getting next preset: {ex.Message}",  ex.Message);
         }
 
-        return new PresetId
-        {
-            PresetName = "Balance",
-            PresetDesc = string.Empty,
-            PresetIcon = "\uE783",
-            PresetIndex = -1
-        };
+        return UnavailablePresetId;
     }
+
+    /// <summary>
+    ///     Индексы пресетов категории, которую переключает горячая клавиша.
+    ///     Клавиша своих пресетов переключает шаблонные, если пользовательских пресетов нет совсем
+    /// </summary>
+    private static List<int> GetPresetPool(Preset[] presets, PresetCycleScope scope)
+    {
+        var template = scope == PresetCycleScope.Premade
+                       || !presets.Any(p => p.GeneratedType == AutoGeneratedType.Custom);
+
+        return Enumerable.Range(0, presets.Length)
+            .Where(i => (presets[i].GeneratedType != AutoGeneratedType.Custom) == template)
+            .ToList();
+    }
+
+    private static PresetId UnavailablePresetId => new()
+    {
+        PresetName = "Balance",
+        PresetDesc = string.Empty,
+        PresetIcon = "\uE783",
+        PresetIndex = -1
+    };
 
     public void ResetPresetStateAfterApply()
     {
-        _isVirtualStateActive = false;
-        _virtualCustomPresetIndex = -1;
+        for (var state = 0; state < ScopeCount; state++)
+        {
+            _isVirtualStateActive[state] = false;
+            _virtualPresetIndex[state] = -1;
+        }
     }
 
     #region IPC Communication
@@ -327,7 +328,7 @@ public class PresetManagerService(IFileService fileService,
 
         hub.RegisterHandler("Get_Next_Preset", (cmd, _) =>
         {
-            var next = GetNextPreset();
+            var next = GetNextPreset(PresetScopeReader.Read(cmd.Payload));
             var payload = JsonSerializer.Serialize(next, IpcJsonContext.Default.PresetId);
             return Task.FromResult(Ok(cmd.Id, payload));
         });

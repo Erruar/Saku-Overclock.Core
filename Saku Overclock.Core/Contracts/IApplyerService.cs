@@ -27,10 +27,11 @@ public interface IApplyerService : IDisposable
     Task RestoreAppliedSettings();
 
     /// <summary>
-    ///     Применяет следующий кастомный пресет и выдаёт его информацию (используется в горячих клавишах)
+    ///     Применяет следующий пресет выбранной категории и выдаёт его информацию (используется в горячих клавишах)
     /// </summary>
-    /// <returns>Конфигурация следующего кастомного пресета</returns>
-    PresetId SwitchNextPreset();
+    /// <param name="scope">Категория пресетов: свои (пользовательские) или шаблонные</param>
+    /// <returns>Конфигурация следующего пресета</returns>
+    PresetId SwitchNextPreset(PresetCycleScope scope);
 
     /// <summary>
     ///     Возвращает имя применённого пресета (используется в Rtss оверлее)
