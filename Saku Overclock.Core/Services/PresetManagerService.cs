@@ -93,6 +93,20 @@ public class PresetManagerService(IFileService fileService,
         }
     }
 
+    public bool MovePresetInternal(int oldIndex, int newIndex)
+    {
+        lock (_lock)
+        {
+            if (oldIndex < 0 || oldIndex >= Presets.Length || newIndex < 0 || newIndex >= Presets.Length) return false;
+            var presets = Presets.ToList();
+            var preset = presets[oldIndex];
+            presets.RemoveAt(oldIndex);
+            presets.Insert(newIndex, preset);
+            Presets = [..presets];
+            return true;
+        }
+    }
+
     public bool UpdatePresetInternal(int index, Preset preset)
     {
         lock (_lock)
@@ -231,6 +245,17 @@ public class PresetManagerService(IFileService fileService,
             if (preset is null) return Fail(cmd.Id, "Bad payload");
 
             AddPresetInternal(preset);
+            SaveSettings();
+            return await BroadcastFullAndReturn(cmd.Id, ct);
+        });
+
+        hub.RegisterHandler("Move_Preset", async (cmd, ct) =>
+        {
+            var indices = JsonSerializer.Deserialize(cmd.Payload, IpcJsonContext.Default.Int32Array);
+            if (indices is not { Length: 2 } || !MovePresetInternal(indices[0], indices[1]))
+                return Fail(cmd.Id, "Invalid preset index");
+
+            ResetPresetStateAfterApply(); // Позиции горячих клавиш привязаны к старым индексам
             SaveSettings();
             return await BroadcastFullAndReturn(cmd.Id, ct);
         });
