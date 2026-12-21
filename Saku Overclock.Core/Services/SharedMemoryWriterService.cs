@@ -111,6 +111,8 @@ public unsafe class SharedMemoryWriterService : ISharedMemoryWriterService, IDis
         _sharedData->SocVoltage = data.SocVoltage;
         _sharedData->CpuFrequency = data.CpuFrequency;
         _sharedData->CpuVoltage = data.CpuVoltage;
+        _sharedData->CpuThrottleState = (int)data.CpuThrottleState;
+        _sharedData->CpuThrottleTime = data.CpuThrottleTime;
 
         // Battery Information
         _sharedData->BatteryUnavailable = data.BatteryUnavailable;

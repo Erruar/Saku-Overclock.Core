@@ -17,6 +17,19 @@ namespace Saku_Overclock.Core.Adaptive.Features.Power;
 /// </summary>
 public sealed class AdaptiveThermalModel
 {
+    /// <summary>
+    ///     Learned part of the model, kept between sessions (<see cref="AdaptivePowerStore" />)
+    /// </summary>
+    public readonly record struct State(
+        double IdleTemperature,
+        double IdlePower,
+        double Resistance,
+        int Samples,
+        double TimeConstant,
+        int TauSamples,
+        double TauSxx,
+        double TauSxy);
+
     // Slope: least squares regression of raw temperature over a short window. Averages 1-2 °C per tick sensor
     // noise (X3D, Tctl jitter) and, unlike EMA differences, does not resonate when the cooler time constant is close
     // to the smoothing constant (fast coolers looked "never steady")
@@ -25,12 +38,12 @@ public sealed class AdaptiveThermalModel
     private const double IdleSmoothingSeconds = 60.0;
     private const double SteadySlope = 0.08; // °C/s
     private const double SteadyPowerDeviation = 0.15;
-    private const double SteadyRequiredSeconds = 15.0;
-    private const double SampleIntervalSeconds = 5.0;
+    private const double SteadyRequiredSeconds = 12.0;
+    private const double SampleIntervalSeconds = 4.0;
     private const double MinPowerDelta = 3.0; // W
     private const double MinTempDelta = 5.0; // °C
     private const double SampleWeight = 0.25;
-    private const int ConfidentSamples = 3;
+    private const int ConfidentSamples = 2;
 
     // Time constant: least squares fit of dT/dt = (T_ss(P) - T) / τ on raw samples over a short stride.
     // No smoothing lag (EMA slopes bias τ differently for fast and slow coolers), noise averages out in the sums
@@ -38,6 +51,7 @@ public sealed class AdaptiveThermalModel
     private const double TransientMinGap = 2.0; // °C between T and T_ss
     private const double TauMemorySeconds = 300;
     private const int TauConfidentSamples = 20;
+    private const double RestoredTauWeight = 100;
 
     private double _fastTemp = double.NaN;
     private readonly Queue<(double Time, double Temp)> _slopeWindow = new();
@@ -81,6 +95,45 @@ public sealed class AdaptiveThermalModel
         Samples = TauSamples = 0;
     }
 
+    public State Export() => new(IdleTemperature, IdlePower, Resistance, Samples, TimeConstant, TauSamples, _sxx, _sxy);
+
+    /// <summary>
+    ///     Starts from a stored model: everything is known at once and keeps being corrected by new samples
+    ///     (the resistance and idle point are moving averages, the time constant fit forgets old transients)
+    /// </summary>
+    /// <returns>false when the state is not plausible, the model stays empty then</returns>
+    public bool Restore(in State state)
+    {
+        Reset();
+        if (!double.IsFinite(state.IdleTemperature) || state.IdleTemperature is < 10 or > 100
+            || !double.IsFinite(state.IdlePower) || state.IdlePower is <= 0 or > 500
+            || !double.IsFinite(state.Resistance) || state.Resistance is < 0.05 or > 15
+            || state.Samples < 1)
+        {
+            return false;
+        }
+
+        IdleTemperature = state.IdleTemperature;
+        IdlePower = state.IdlePower;
+        Resistance = state.Resistance;
+        Samples = Math.Max(state.Samples, ConfidentSamples);
+
+        if (double.IsFinite(state.TimeConstant) && state.TimeConstant is >= 2 and <= 900
+                                                && double.IsFinite(state.TauSxx) && double.IsFinite(state.TauSxy)
+                                                && state.TauSxx > 0 && state.TauSxy > 0)
+        {
+            // The fit keeps its ratio (τ) but weighs like a short history, so a changed cooler shows up quickly
+            var effective = Math.Min(Math.Max(state.TauSamples, 1), 1000);
+            var weight = Math.Min(1.0, RestoredTauWeight / effective);
+            TimeConstant = state.TimeConstant;
+            TauSamples = Math.Max(0, state.TauSamples);
+            _sxx = state.TauSxx * weight;
+            _sxy = state.TauSxy * weight;
+        }
+
+        return true;
+    }
+
     /// <param name="temp">Current temperature °C</param>
     /// <param name="power">Smoothed package power, W</param>
     /// <param name="instantPower">Current package power, W</param>
@@ -106,8 +159,19 @@ public sealed class AdaptiveThermalModel
         if (calm)
         {
             var alpha = 1.0 - Math.Exp(-dt / IdleSmoothingSeconds);
-            IdleTemperature = double.IsFinite(IdleTemperature) ? IdleTemperature + (temp - IdleTemperature) * alpha : temp;
             IdlePower = double.IsFinite(IdlePower) ? IdlePower + (power - IdlePower) * alpha : power;
+
+            // Right after a load the cooler is still hot: the cooling tail is not the idle point. With a known time
+            // constant the temperature it settles at is T + τ * dT/dt, otherwise only a nearly flat temperature counts
+            var idleTemp = IsDynamicConfident
+                ? Math.Clamp(temp + TimeConstant * Slope, temp - 15, temp + 15)
+                : Math.Abs(Slope) < SteadySlope ? temp : double.NaN;
+            if (double.IsFinite(idleTemp))
+            {
+                IdleTemperature = double.IsFinite(IdleTemperature)
+                    ? IdleTemperature + (idleTemp - IdleTemperature) * alpha
+                    : idleTemp;
+            }
         }
 
         var steady = loaded

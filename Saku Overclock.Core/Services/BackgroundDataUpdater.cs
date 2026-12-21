@@ -1,4 +1,5 @@
-﻿using System.Runtime.InteropServices;
+﻿using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using Saku_Overclock.Core.Adaptive.Contracts;
 using Saku_Overclock.Core.Contracts;
@@ -16,9 +17,12 @@ public class BackgroundDataUpdater(IDataProvider? dataProvider,
     IRawSharedMemoryWriterService rawSharedMemoryWriter,
     IAdaptiveStateMachineService adaptiveStateMachine,
     IAdaptiveMetricsWriterService adaptiveMetrics,
+    IAdaptiveFeatureHost adaptiveHost,
     ILogger<BackgroundDataUpdater> logger) : IBackgroundDataUpdater
 {
     private CancellationTokenSource? _cts;
+    private readonly ThrottleTimeEstimator _throttleEstimator = new();
+    private long _throttleTimestamp;
 
     private readonly List<string> _cachedStaticNvidiaGpuInfo =
     [
@@ -121,6 +125,7 @@ public class BackgroundDataUpdater(IDataProvider? dataProvider,
                     
                     adaptiveStateMachine.Update(in _sensorsInformation);
                     adaptiveMetrics.Update();
+                    UpdateThrottleForecast();
 
                     DataUpdated?.Invoke(this, _sensorsInformation);
 
@@ -173,6 +178,30 @@ public class BackgroundDataUpdater(IDataProvider? dataProvider,
             _debounceTimer?.Dispose();
             _cts.Cancel();
         }
+    }
+
+    /// <summary>
+    ///     Time until thermal throttling. Runs after the adaptive tick: the learned time constant is up to date then
+    /// </summary>
+    private void UpdateThrottleForecast()
+    {
+        var now = Stopwatch.GetTimestamp();
+        var dt = _throttleTimestamp == 0 ? 0 : Stopwatch.GetElapsedTime(_throttleTimestamp, now).TotalSeconds;
+        _throttleTimestamp = now;
+
+        if (dt <= 0 || dt > 5)
+        {
+            // First tick or a pause (sleep): the trend over the gap means nothing
+            _throttleEstimator.Reset();
+        }
+        else
+        {
+            _throttleEstimator.Update(_sensorsInformation.CpuTempValue, _sensorsInformation.CpuTempLimit, dt,
+                adaptiveHost.Power.LearnedTimeConstant);
+        }
+
+        _sensorsInformation.CpuThrottleState = _throttleEstimator.State;
+        _sensorsInformation.CpuThrottleTime = _throttleEstimator.Seconds;
     }
 
     #region Update Battery information voids

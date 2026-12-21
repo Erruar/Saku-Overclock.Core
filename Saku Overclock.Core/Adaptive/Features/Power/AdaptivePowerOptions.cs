@@ -257,26 +257,26 @@ public sealed class AdaptivePowerOptions
     /// <summary>
     ///     Stable heavy load required before calibration, s
     /// </summary>
-    public double CalibrationStableSeconds { get; init; } = 10;
+    public double CalibrationStableSeconds { get; init; } = 6;
 
     /// <summary>
     ///     Usage required for calibration (fast / slow averages)
     /// </summary>
-    public double CalibrationUsage { get; init; } = 0.9;
+    public double CalibrationUsage { get; init; } = 0.85;
 
-    public double CalibrationAbortUsage { get; init; } = 0.75;
+    public double CalibrationAbortUsage { get; init; } = 0.7;
 
     /// <summary>
     ///     Per sweep level: settle after limit change, then measure, s
     /// </summary>
     public double CalibrationSettleSeconds { get; init; } = 2.5;
 
-    public double CalibrationMeasureSeconds { get; init; } = 3.0;
+    public double CalibrationMeasureSeconds { get; init; } = 2.5;
 
     /// <summary>
     ///     Retry after failed calibration / repeat for open-ended sweet spot, s
     /// </summary>
-    public double CalibrationRetrySeconds { get; init; } = 600;
+    public double CalibrationRetrySeconds { get; init; } = 300;
 
     public double CalibrationRepeatSeconds { get; init; } = 1800;
 

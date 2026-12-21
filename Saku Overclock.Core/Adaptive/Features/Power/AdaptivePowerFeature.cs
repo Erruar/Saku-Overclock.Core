@@ -50,12 +50,27 @@ public sealed class AdaptivePowerFeature : AdaptiveFeatureBase
         LowBattery
     }
 
+    /// <summary>
+    ///     Learned results are written at most this often (and right after a calibration or on deactivation), s
+    /// </summary>
+    private const double StoreSaveSeconds = 60;
+
     private readonly AdaptivePowerOptions _opt;
     private readonly ILogger? _logger;
     private readonly AdaptivePowerTrace? _trace;
     private readonly AdaptiveThermalModel _thermal = new();
     private readonly AdaptiveEfficiencyProfiler _profiler = new();
     private readonly StringBuilder _line = new(384);
+
+    // Learned results between sessions
+    private readonly string? _storePath;
+    private readonly Lock _storeLock = new();
+    private AdaptivePowerStore? _store;
+    private AdaptiveThermalModel.State _savedThermal;
+    private bool _storeDirty;
+    private double _sinceSave;
+    private double _storedFileSweetSpot = double.NaN;
+    private bool _storedFileSweetSpotOpen;
 
     private AdaptivePowerPlatformInfo? _platform;
     private AdaptivePowerPlatformInfo? _envelopeSource;
@@ -121,12 +136,17 @@ public sealed class AdaptivePowerFeature : AdaptiveFeatureBase
     private int _lastFast;
     private int _lastStt;
 
+    /// <param name="options">Tuning</param>
+    /// <param name="logger">Service log</param>
+    /// <param name="trace">CSV / event trace</param>
+    /// <param name="storePath">File of the learned results (<see cref="AdaptivePowerStore" />), null to learn every session</param>
     public AdaptivePowerFeature(AdaptivePowerOptions? options = null, ILogger? logger = null,
-        AdaptivePowerTrace? trace = null)
+        AdaptivePowerTrace? trace = null, string? storePath = null)
     {
         _opt = options ?? new AdaptivePowerOptions();
         _logger = logger;
         _trace = trace;
+        _storePath = storePath;
         _thermal.SampleAccepted += OnThermalSample;
     }
 
@@ -206,6 +226,11 @@ public sealed class AdaptivePowerFeature : AdaptiveFeatureBase
         _thermal.IdlePower);
 
     /// <summary>
+    ///     Learned thermal time constant, s. NaN while the feature is inactive or τ is not learned yet
+    /// </summary>
+    public double LearnedTimeConstant => IsActive && _thermal.IsDynamicConfident ? _thermal.TimeConstant : double.NaN;
+
+    /// <summary>
     ///     Called by the service once, before feature activation
     /// </summary>
     public void SetPlatformInfo(AdaptivePowerPlatformInfo info) => Volatile.Write(ref _platform, info);
@@ -224,6 +249,7 @@ public sealed class AdaptivePowerFeature : AdaptiveFeatureBase
 
     protected override void OnDeactivated()
     {
+        SaveLearned();
         ResetState();
         Event("Deactivated");
         _trace?.Flush();
@@ -265,9 +291,11 @@ public sealed class AdaptivePowerFeature : AdaptiveFeatureBase
             _envelope = AdaptivePowerEnvelope.Build(platform);
             _thermal.Reset();
             _sweetSpot = double.NaN;
+            _sweetSpotOpen = false;
             _initialized = false;
             _deviceClass = AdaptiveDeviceClass.Unknown;
             LogPlatform(platform, in _envelope);
+            LoadLearned(platform);
         }
 
         if (!_envelope.IsSupported)
@@ -419,7 +447,9 @@ public sealed class AdaptivePowerFeature : AdaptiveFeatureBase
 
         AdaptiveReason reason;
         var cappedAtSweet = boostExhausted && powerBound && _target <= sweet + 0.5;
-        if (UpdateCalibration(in s, power, dt, onAc, limiter || predicted, cappedAtSweet, floor, ceiling,
+        // Only a current limit spoils the sweep. A CPU that runs into Tctl under all-core load (desktop Zen 4/5 by
+        // design) still lowers its power with every lower level, so the efficiency curve is measured as well
+        if (UpdateCalibration(in s, power, dt, onAc, currentBound, cappedAtSweet, floor, ceiling,
                 out var calibrationReason))
         {
             reason = calibrationReason;
@@ -578,6 +608,7 @@ public sealed class AdaptivePowerFeature : AdaptiveFeatureBase
         _ceiling = ceiling;
         _target = Math.Clamp(_target, floor, ceiling); // Envelope could change (battery, SoC power, cooling)
         Recommend(in s, in env, output, reason, dt);
+        PersistLearned(dt);
     }
 
     #region Efficiency
@@ -615,7 +646,7 @@ public sealed class AdaptivePowerFeature : AdaptiveFeatureBase
 
         if (!onAc || limited || _usageFast < _opt.CalibrationAbortUsage || _state != LoadState.Sustained)
         {
-            AbortCalibration(!onAc ? "power source" : limited ? "thermal/current limit" : "load changed");
+            AbortCalibration(!onAc ? "power source" : limited ? "current limit" : "load changed");
             return false;
         }
 
@@ -655,6 +686,7 @@ public sealed class AdaptivePowerFeature : AdaptiveFeatureBase
                 $"Points {points}, elasticity {elasticities}");
             Event(message);
             _logger?.LogInformation("Adaptive power: {Message}", message);
+            SaveLearned();
         }
         else
         {
@@ -684,14 +716,36 @@ public sealed class AdaptivePowerFeature : AdaptiveFeatureBase
 
     private void AdoptStoredSweetSpot(in AdaptivePowerEnvelope env)
     {
+        if (double.IsFinite(_sweetSpot))
+        {
+            return;
+        }
+
+        // Learned results file first: it also knows whether the value is a real knee or only open-ended
+        var learned = _storedFileSweetSpot;
+        if (double.IsFinite(learned))
+        {
+            _storedFileSweetSpot = double.NaN;
+            if (IsPlausibleSweetSpot(learned, in env))
+            {
+                _sweetSpot = learned;
+                _sweetSpotOpen = _storedFileSweetSpotOpen;
+                Event(string.Create(CultureInfo.InvariantCulture,
+                    $"Learned sweet spot {learned:F1}W{(_sweetSpotOpen ? " (open-ended)" : "")} restored"));
+                return;
+            }
+
+            Event(string.Create(CultureInfo.InvariantCulture, $"Learned sweet spot {learned:F1}W ignored (implausible)"));
+        }
+
         var stored = Volatile.Read(ref _storedCandidate);
-        if (double.IsFinite(_sweetSpot) || !double.IsFinite(stored) || Math.Abs(stored - UnsetStoredValue) < 0.01)
+        if (!double.IsFinite(stored) || Math.Abs(stored - UnsetStoredValue) < 0.01)
         {
             return;
         }
 
         Volatile.Write(ref _storedCandidate, double.NaN);
-        if (stored < Math.Max(_profile.AbsoluteMinPower, env.Nominal * 0.2) || stored > env.Nominal * 1.5)
+        if (!IsPlausibleSweetSpot(stored, in env))
         {
             Event(string.Create(CultureInfo.InvariantCulture, $"Stored sweet spot {stored:F1}W ignored (implausible)"));
             return;
@@ -702,10 +756,168 @@ public sealed class AdaptivePowerFeature : AdaptiveFeatureBase
         Event(string.Create(CultureInfo.InvariantCulture, $"Stored sweet spot {stored:F1}W adopted"));
     }
 
+    private bool IsPlausibleSweetSpot(double value, in AdaptivePowerEnvelope env)
+        => value >= Math.Max(_profile.AbsoluteMinPower, env.Nominal * 0.2) && value <= env.Nominal * 1.5;
+
     /// <summary>
     ///     Needed power with sublinear headroom
     /// </summary>
     private double Need(double power) => power + Math.Max(_opt.FollowHeadroom, _opt.FollowHeadroomRatio * power);
+
+    #endregion
+
+    #region Learned results
+
+    /// <summary>
+    ///     Learned cooling model and sweet spot of this device from the previous sessions. Called once per platform,
+    ///     right after the model was reset
+    /// </summary>
+    private void LoadLearned(AdaptivePowerPlatformInfo platform)
+    {
+        if (_storePath == null)
+        {
+            return;
+        }
+
+        AdaptivePowerStore? saved;
+        try
+        {
+            saved = AdaptivePowerStore.Load(_storePath);
+        }
+        catch (Exception ex)
+        {
+            saved = null;
+            _logger?.LogWarning(ex, "Adaptive power: learned results are unreadable");
+        }
+
+        var matches = saved != null && saved.Matches(platform);
+        lock (_storeLock)
+        {
+            _store = matches ? saved : AdaptivePowerStore.Create(platform);
+            _storeDirty = false;
+            _sinceSave = 0;
+        }
+
+        if (saved == null)
+        {
+            return;
+        }
+
+        if (!matches)
+        {
+            Event($"Learned results of another device ({saved.CpuName}, chassis {saved.Chassis}) ignored");
+            return;
+        }
+
+        var c = CultureInfo.InvariantCulture;
+        if (_thermal.Restore(saved.Thermal))
+        {
+            _savedThermal = _thermal.Export();
+            _loggedResistance = _thermal.Resistance;
+            Event(string.Create(c,
+                $"Learned cooling restored: R={_thermal.Resistance:F3} C/W, tau={_thermal.TimeConstant:F0}s, " +
+                $"idle {_thermal.IdleTemperature:F1}C @ {_thermal.IdlePower:F1}W"));
+        }
+
+        _storedFileSweetSpot = saved.SweetSpot;
+        _storedFileSweetSpotOpen = saved.SweetSpotOpen;
+        _logger?.LogInformation("Adaptive power: learned results restored (R {R:F3}, tau {Tau:F0}, sweet spot {Sweet:F1})",
+            _thermal.Resistance, _thermal.TimeConstant, saved.SweetSpot);
+    }
+
+    /// <summary>
+    ///     Periodic write: new resistance samples, a time constant or idle point that moved, at most every
+    ///     <see cref="StoreSaveSeconds" />
+    /// </summary>
+    private void PersistLearned(double dt)
+    {
+        if (_storePath == null)
+        {
+            return;
+        }
+
+        _sinceSave += dt;
+        if (_sinceSave < StoreSaveSeconds)
+        {
+            return;
+        }
+
+        _sinceSave = 0;
+        if (_storeDirty || ThermalMoved())
+        {
+            SaveLearned();
+        }
+    }
+
+    private bool ThermalMoved()
+    {
+        if (!_thermal.IsConfident)
+        {
+            return false;
+        }
+
+        var now = _thermal.Export();
+        var saved = _savedThermal;
+        return !double.IsFinite(saved.Resistance)
+               || Math.Abs(now.IdleTemperature - saved.IdleTemperature) > 1.0
+               || Math.Abs(now.IdlePower - saved.IdlePower) > 1.0
+               || Math.Abs(now.Resistance - saved.Resistance) > saved.Resistance * 0.02
+               || double.IsFinite(now.TimeConstant) != double.IsFinite(saved.TimeConstant)
+               || (double.IsFinite(now.TimeConstant) && Math.Abs(now.TimeConstant - saved.TimeConstant) > saved.TimeConstant * 0.05);
+    }
+
+    /// <summary>
+    ///     Writes what is learned now. Parts not learned in this session keep their stored values.
+    ///     Also called by the host when the service stops
+    /// </summary>
+    public void SaveLearned()
+    {
+        if (_storePath == null)
+        {
+            return;
+        }
+
+        lock (_storeLock)
+        {
+            var store = _store;
+            if (store == null)
+            {
+                return; // Platform not known yet, nothing learned
+            }
+
+            var changed = false;
+            if (_thermal.IsConfident)
+            {
+                store.Thermal = _thermal.Export();
+                changed = true;
+            }
+
+            var sweet = _sweetSpot;
+            if (double.IsFinite(sweet))
+            {
+                store.SweetSpot = sweet;
+                store.SweetSpotOpen = _sweetSpotOpen;
+                changed = true;
+            }
+
+            if (!changed)
+            {
+                return;
+            }
+
+            try
+            {
+                store.SavedUtc = DateTime.UtcNow;
+                store.Save(_storePath);
+                _savedThermal = store.Thermal;
+                _storeDirty = false;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Adaptive power: failed to save learned results");
+            }
+        }
+    }
 
     #endregion
 
@@ -1097,6 +1309,7 @@ public sealed class AdaptivePowerFeature : AdaptiveFeatureBase
     /// </summary>
     private void OnThermalSample(AdaptiveThermalModel model)
     {
+        _storeDirty = true;
         var changed = !double.IsFinite(_loggedResistance)
                       || Math.Abs(model.Resistance - _loggedResistance) > _loggedResistance * 0.1;
         if (model.Samples > 3 && !changed)

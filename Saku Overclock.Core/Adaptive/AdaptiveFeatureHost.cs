@@ -19,7 +19,7 @@ public sealed class AdaptiveFeatureHost : IAdaptiveFeatureHost, IDisposable
     public AdaptiveFeatureHost(ILogger<AdaptiveFeatureHost>? logger = null)
     {
         Temperature = new AdaptiveTemperatureFeature();
-        Power = new AdaptivePowerFeature(logger: logger, trace: _powerTrace);
+        Power = new AdaptivePowerFeature(logger: logger, trace: _powerTrace, storePath: AdaptivePowerStore.DefaultPath);
         Turbo = new AdaptiveTurboFeature(logger: logger, trace: _powerTrace);
         Turbo.UseThermalModel(Power.ThermalModel);
         Undervolt = new AdaptiveUndervoltFeature(logger: logger, trace: _powerTrace);
@@ -92,6 +92,7 @@ public sealed class AdaptiveFeatureHost : IAdaptiveFeatureHost, IDisposable
     /// </summary>
     public void Dispose()
     {
+        Power.SaveLearned();
         Undervolt.Shutdown();
         Undervolt.Dispose();
         _powerTrace.Dispose();
