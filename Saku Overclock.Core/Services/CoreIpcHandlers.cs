@@ -44,7 +44,7 @@ public class CoreIpcHandlers(
             };
             var payload = JsonSerializer.Serialize(snapshot, IpcJsonContext.Default.HardwareInfoSnapshot);
 
-            if (_lazySystemCrashNotification)
+            if (Interlocked.Exchange(ref _lazySystemCrashNotification, false))
                 _ = hub.BroadcastEventAsync("Apply_SystemCrashedNotification", "", cts);
             
             return Task.FromResult(Ok(cmd.Id, payload));

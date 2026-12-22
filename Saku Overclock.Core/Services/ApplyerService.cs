@@ -100,9 +100,11 @@ public class ApplyerService(
             }
         }
 
-        if (settingsService is { ReapplyLatestSettingsOnAppLaunch: true, EnableSafeguards: true } && safeGuardsService.PreviousSessionCrashed)
+        if (settingsService is { ReapplyLatestSettingsOnAppLaunch: true, EnableSafeguards: true } && safeGuardsService.PreviousSessionCrashed && !_restorePending)
         {
-            // React on system crash, send notification "System crashed, settings were not applied [Apply]"
+            // React on system crash, send notification "System crashed, settings were not applied [Apply]".
+            // Only on the first restore of this session, so the notification fires once per crash,
+            // not again when the user applies settings manually via the notification action
             SystemCrashedNotification?.Invoke();
         }
 
