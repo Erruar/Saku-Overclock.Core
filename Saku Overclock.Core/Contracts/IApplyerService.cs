@@ -27,6 +27,16 @@ public interface IApplyerService : IDisposable
     Task RestoreAppliedSettings();
 
     /// <summary>
+    ///     Отметить изменения пользователя, для обнаружения краша системы
+    /// </summary>
+    void MarkApply();
+
+    /// <summary>
+    ///     Удалить маркер изменений пользователя
+    /// </summary>
+    void ClearMarker();
+
+    /// <summary>
     ///     Применяет следующий пресет выбранной категории и выдаёт его информацию (используется в горячих клавишах)
     /// </summary>
     /// <param name="scope">Категория пресетов: свои (пользовательские) или шаблонные</param>

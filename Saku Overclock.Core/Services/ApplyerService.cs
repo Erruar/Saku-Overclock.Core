@@ -29,6 +29,11 @@ public class ApplyerService(
     
     private string _selectedPreset = "Unknown"; // Применённый пресет
 
+    // Избавит от случайных детектов крашей не связанных с разгоном
+    private static readonly string MarkerPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "Saku Overclock", "saved.state");
+
     public async Task ApplyPreset(Preset preset, bool saveInfo = false)
     {
         try
@@ -49,6 +54,8 @@ public class ApplyerService(
     {
         try
         {
+            // Adaptive recommendation is a real apply: mark it so a crash is attributed to Saku
+            MarkApply();
             await Task.Run(() => cpuService.ApplyPresetInternal(preset));
             
             // Reapply timer must hold adaptive values, otherwise it reverts them to the base preset
@@ -90,9 +97,38 @@ public class ApplyerService(
         }
     }
     
+    public void MarkApply()
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(MarkerPath)!;
+            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllBytes(MarkerPath, []);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to write apply marker");
+        }
+    }
+
+    public void ClearMarker()
+    {
+        try
+        {
+            if (File.Exists(MarkerPath)) File.Delete(MarkerPath);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to clear apply marker");
+        }
+    }
+
     public async Task RestoreAppliedSettings()
     {
-        if (settingsService.ReapplyLatestSettingsOnAppLaunch && (!settingsService.EnableSafeguards || !safeGuardsService.PreviousSessionCrashed || _restorePending))
+        // Crash counts only when the marker file is present 
+        var crashOurs = safeGuardsService.PreviousSessionCrashed && File.Exists(MarkerPath);
+
+        if (settingsService.ReapplyLatestSettingsOnAppLaunch && (!settingsService.EnableSafeguards || !crashOurs || _restorePending))
         {
             if (settingsService.Preset != -1 && settingsService.Preset < presetManager.Presets.Length)
             {
@@ -100,7 +136,7 @@ public class ApplyerService(
             }
         }
 
-        if (settingsService is { ReapplyLatestSettingsOnAppLaunch: true, EnableSafeguards: true } && safeGuardsService.PreviousSessionCrashed && !_restorePending)
+        if (settingsService is { ReapplyLatestSettingsOnAppLaunch: true, EnableSafeguards: true } && crashOurs && !_restorePending)
         {
             // React on system crash, send notification "System crashed, settings were not applied [Apply]".
             // Only on the first restore of this session, so the notification fires once per crash,

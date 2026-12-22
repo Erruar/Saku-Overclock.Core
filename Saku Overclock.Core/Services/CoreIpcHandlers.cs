@@ -154,6 +154,7 @@ public class CoreIpcHandlers(
 
             try
             {
+                applyer.MarkApply();
                 await applyer.ApplyPreset(req.Preset, req.SaveInfo);
                 return Ok(cmd.Id, "");
             }
@@ -169,6 +170,7 @@ public class CoreIpcHandlers(
             try
             {
                 var scope = PresetScopeReader.Read(cmd.Payload);
+                applyer.MarkApply();
                 var next = applyer.SwitchNextPreset(scope);
                 return Task.FromResult(Ok(cmd.Id, JsonSerializer.Serialize(next, IpcJsonContext.Default.PresetId)));
             }
@@ -197,6 +199,7 @@ public class CoreIpcHandlers(
         {
             try
             {
+                applyer.MarkApply();
                 applyer.RestoreAppliedSettings();
                 return Task.FromResult(Ok(cmd.Id, ""));
             }
