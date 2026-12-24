@@ -31,21 +31,6 @@ public class CpuService : ICpuService
     private readonly List<AdaptiveUndervoltSlot> _undervoltSlots = [];
     private readonly Lock _undervoltSlotsLock = new();
 
-    /// <summary>
-    ///     Memory side reference clock, measured once in the background (AM4 and AM5 only)
-    /// </summary>
-    private readonly Task _memoryBclkDetection = Task.CompletedTask;
-
-    /// <summary>
-    ///     Measured memory BCLK / 100: MCLK and FCLK read from the memory clock ratio
-    /// </summary>
-    private float _memoryBclkMultiplier = 1f;
-
-    /// <summary>
-    ///     Measured memory BCLK / the BCLK ZenStates-Core already applies to the PM table clocks (PLL register or 100)
-    /// </summary>
-    private float _memoryBclkCorrection = 1f;
-
     public bool IsAvailable { get; }
 
     public CpuService(IAdaptiveFeatureHost adaptiveHost, ISafeGuardsService safeGuardsService,
@@ -83,11 +68,6 @@ public class CpuService : ICpuService
             IsAvailable = true;
             logger.LogInformation("Cpu service initialized.");
             if (_cpu.LastError != null) logger.LogError("CRITICAL: Last Error was {Exception}", _cpu.LastError);
-
-            if (GetCodenameGeneration() is CodenameGeneration.Am5 or CodenameGeneration.Am4V1 or CodenameGeneration.Am4V2)
-            {
-                _memoryBclkDetection = Task.Run(DetectMemoryBclk);
-            }
         }
         catch (Exception e)
         {
@@ -344,11 +324,7 @@ public class CpuService : ICpuService
                 trc = (dramTiming1 & 0x3F) + "T"; // bits 0-5 from 0x204
             }
 
-            // BCLK overclock moves the memory clock away from its ratio
-            WaitMemoryBclk();
-            freqFromRatio = (long)Math.Round(freqFromRatio * Volatile.Read(ref _memoryBclkMultiplier));
-
-            var memorySpeed = (int)Math.Round(SocMemoryClock * 2);
+            var memorySpeed = (int)_cpu.powerTable.MCLK * 2;
             if (memorySpeed == 0) memorySpeed = ConfiguredMemorySpeed;
 
             return new MemoryConfig
@@ -404,114 +380,13 @@ public class CpuService : ICpuService
     public float[] PowerTable => _cpu?.powerTable?.Table ?? [];
     public uint PowerTableVersion => _cpu?.smu?.TableVersion ?? 0; 
     public uint PowerTableSize => _cpu?.RyzenSmu?.PmTableSize / 4 ?? 0; 
-    public float SocMemoryClock => (_cpu?.powerTable?.MCLK ?? 0) * Volatile.Read(ref _memoryBclkCorrection);
-    public float SocFabricClock => (_cpu?.powerTable?.FCLK ?? 0) * Volatile.Read(ref _memoryBclkCorrection);
+    public float SocMemoryClock => _cpu?.powerTable?.MCLK ?? 0;
+    public float SocFabricClock => _cpu?.powerTable?.FCLK ?? 0;
     public float SocVoltage => _cpu?.powerTable?.VDDCR_SOC ?? 0;
     public double GetCoreMultiplier(int core) => (_cpu?.GetCoreMulti(core) ?? 0) / 10.0;
     public float? GetCpuTemperature() => _cpu?.GetCpuTemperature();
     public double ReturnCpuPowerLimit() => _cpu?.GetSystemPowerLimit()?.PowerLimit ?? -1;
-
-    /// <summary>
-    ///     Memory side BCLK (MCLK, FCLK and UCLK follow it, on AM5 also in asynchronous eCLK mode), measured once:
-    ///     the UMC clock counter where there is one (AM5), else the TSC against the ACPI timer (AM4). Both are the
-    ///     read-only measurements of ZenStates-Core; its own state (and the PLL register correction it applies to the
-    ///     PM table clocks on every refresh) stays as it is, so the correction here is relative to it
-    /// </summary>
-    private void DetectMemoryBclk()
-    {
-        const double deadBand = 0.005; // A stock 99.9x MHz clock must not turn 3000 MHz into 2998.6
-        try
-        {
-            if (_cpu?.bclk is not { IsAvailable: true } clock)
-            {
-                _logger.LogInformation("Memory BCLK: FCH clock registers are unavailable, no correction");
-                return;
-            }
-
-            // InpOut can still be opening right after the start
-            for (var i = 0; i < 50 && !(_cpu.io?.IsInpOutDriverOpen() ?? false); i++)
-            {
-                Thread.Sleep(100);
-            }
-
-            double? measured = null;
-            var source = string.Empty;
-            var status = string.Empty;
-
-            for (var attempt = 0; attempt < 3 && measured == null; attempt++)
-            {
-                var umc = clock.MeasureMemoryBclk(100, 5);
-                if (umc.BclkMhz.HasValue && umc.AgreeingSamples >= 2)
-                {
-                    measured = umc.BclkMhz;
-                    source = "UMC clock counter";
-                }
-                else
-                {
-                    status = umc.Error ?? $"{umc.AgreeingSamples} of {umc.Samples} samples agree";
-                    if (!umc.BclkMhz.HasValue)
-                    {
-                        break; // Not there (AM4) or not usable, trying again does not help
-                    }
-                }
-            }
-
-            var register = clock.GetBclk();
-            if (measured == null && clock.GetEclkMode() != Bclk.EclkMode.ASYNC)
-            {
-                // AM4: the memory side runs from the CPU reference clock
-                var tsc = clock.MeasureBclk(100, 3);
-                if (tsc.BclkMhz is { } tscBclk && tsc.SpreadMhz < 0.1
-                                               && (register == null || Math.Abs(register.Value - tscBclk) <= 1.0))
-                {
-                    measured = tscBclk;
-                    source = "TSC";
-                }
-                else
-                {
-                    status += $"; TSC: {tsc.Error ?? $"{tsc.BclkMhz:0.000} MHz, spread {tsc.SpreadMhz:0.000}, register {register:0.00}"}";
-                }
-            }
-
-            if (measured is not { } bclk || bclk is < 80 or > 150)
-            {
-                _logger.LogInformation("Memory BCLK: not measured ({Status}), no correction", status);
-                return;
-            }
-
-            bclk = Math.Round(bclk, 2);
-            var applied = clock.GetMemoryBclk() ?? 100.0; // What ZenStates-Core multiplies the PM table clocks with
-            var multiplier = bclk / 100.0;
-            var correction = bclk / applied;
-
-            Volatile.Write(ref _memoryBclkMultiplier, (float)(Math.Abs(multiplier - 1) < deadBand ? 1 : multiplier));
-            Volatile.Write(ref _memoryBclkCorrection, (float)(Math.Abs(correction - 1) < deadBand ? 1 : correction));
-
-            _logger.LogInformation(
-                "Memory BCLK: {Bclk:0.00} MHz ({Source}), core applies {Applied:0.00} MHz, sensor correction x{Correction:0.0000}",
-                bclk, source, applied, Volatile.Read(ref _memoryBclkCorrection));
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Memory BCLK detection failed, no correction");
-        }
-    }
-
-    /// <summary>
-    ///     Waits for the one time memory BCLK measurement (about a second after the start)
-    /// </summary>
-    private void WaitMemoryBclk()
-    {
-        try
-        {
-            _memoryBclkDetection.Wait(TimeSpan.FromSeconds(10));
-        }
-        catch
-        {
-            // Detection logs its own failure, the clocks stay uncorrected
-        }
-    }
-
+    
     /// <summary>
     ///     Service-only: report static power limits to the adaptive TDP feature once.
     ///     Fused limits are not always available, the feature validates every source itself
