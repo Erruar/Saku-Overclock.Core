@@ -299,7 +299,7 @@ public sealed unsafe class NvidiaGpuMonitor
         if (name.Contains("rtx 40") || name.Contains("3090") || name.Contains("3080")) return "GDDR6X";
         if (name.Contains("rtx 30") || name.Contains("rtx 20") || name.Contains("gtx 16")) return "GDDR6";
         if (name.Contains("1080")) return "GDDR5X";
-        if (name.Contains("gtx 10")) return "GDDR5";
+        if (name.Contains("gtx 7") || name.Contains("gtx 9") || name.Contains("gtx 10")) return "GDDR5";
         return "Unknown";
     }
 
