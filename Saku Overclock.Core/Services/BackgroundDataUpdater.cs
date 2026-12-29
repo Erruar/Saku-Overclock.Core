@@ -120,7 +120,8 @@ public class BackgroundDataUpdater(IDataProvider? dataProvider,
                         GetRamInfoDynamic();
 
                     (_sensorsInformation.NvidiaGpuUsage, _sensorsInformation.NvidiaGpuTemperature,
-                            _sensorsInformation.NvidiaGpuFrequency, _sensorsInformation.NvidiaVramFrequency)
+                            _sensorsInformation.NvidiaGpuFrequency, _sensorsInformation.NvidiaVramFrequency,
+                            _sensorsInformation.NvidiaGpuVoltage, _sensorsInformation.NvidiaGpuPower)
                         = GetNvidiaGpuDynamicInfo();
                     
                     adaptiveStateMachine.Update(in _sensorsInformation);
@@ -468,7 +469,9 @@ public class BackgroundDataUpdater(IDataProvider? dataProvider,
         double GpuUsageValue,
         double GpuTemperature,
         double GpuFrequency,
-        double VramFrequency
+        double VramFrequency,
+        double GpuVoltage,
+        double GpuPower
         ) GetNvidiaGpuDynamicInfo()
     {
         try
@@ -481,15 +484,17 @@ public class BackgroundDataUpdater(IDataProvider? dataProvider,
                     runtime.GpuLoad,
                     runtime.GpuTemperature,
                     runtime.GpuCoreClock,
-                    runtime.MemoryClock
+                    runtime.MemoryClock,
+                    runtime.GpuVoltage,
+                    runtime.GpuPower
                 );
             }
 
-            return (0, 0, 0, 0);
+            return (0, 0, 0, 0, double.NaN, double.NaN);
         }
         catch
         {
-            return (0, 0, 0, 0);
+            return (0, 0, 0, 0, double.NaN, double.NaN);
         }
     }
 

@@ -132,6 +132,8 @@ public unsafe class SharedMemoryWriterService : ISharedMemoryWriterService, IDis
         _sharedData->NvidiaGpuUsage = data.NvidiaGpuUsage;
         _sharedData->NvidiaGpuFrequency = data.NvidiaGpuFrequency;
         _sharedData->NvidiaGpuTemperature = data.NvidiaGpuTemperature;
+        _sharedData->NvidiaGpuVoltage = data.NvidiaGpuVoltage;
+        _sharedData->NvidiaGpuPower = data.NvidiaGpuPower;
 
         // Arrays
         if (data.CpuFrequencyPerCore != null)

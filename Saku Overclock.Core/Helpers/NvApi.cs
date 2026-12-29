@@ -21,6 +21,9 @@ internal static unsafe class NvApi
     public static delegate* unmanaged[Cdecl]<NvPhysicalGpuHandle, NvDynamicPStatesInfo*, NvStatus> NvApiGpuGetDynamicPstatesInfoEx { get; private set; }
     public static delegate* unmanaged[Cdecl]<NvDisplayHandle, NvMemoryInfo*, NvStatus> NvApiGpuGetMemoryInfo { get; private set; }
     public static delegate* unmanaged[Cdecl]<NvDisplayHandle, NvDisplayDriverVersion*, NvStatus> NvApiGetDisplayDriverVersion { get; private set; }
+    public static delegate* unmanaged[Cdecl]<NvPhysicalGpuHandle, uint*, NvStatus> NvApiGpuGetBusId { get; private set; }
+    public static delegate* unmanaged[Cdecl]<NvPhysicalGpuHandle, NvGpuClientVoltRailsStatus*, NvStatus> NvApiGpuClientVoltRailsGetStatus { get; private set; }
+    public static delegate* unmanaged[Cdecl]<NvPhysicalGpuHandle, NvVoltageDomainsStatus*, NvStatus> NvApiGpuGetVoltageDomainsStatus { get; private set; }
     
     private static delegate* unmanaged[Cdecl]<NvPhysicalGpuHandle, byte*, NvStatus> _nvApiGpuGetFullName;
 
@@ -45,6 +48,10 @@ internal static unsafe class NvApi
                 NvApiGpuGetMemoryInfo = (delegate* unmanaged[Cdecl]<NvDisplayHandle, NvMemoryInfo*, NvStatus>)GetPtr(0x774AA982);
                 NvApiGetDisplayDriverVersion = (delegate* unmanaged[Cdecl]<NvDisplayHandle, NvDisplayDriverVersion*, NvStatus>)GetPtr(0xF951A4D1);
                 _nvApiGpuGetFullName = (delegate* unmanaged[Cdecl]<NvPhysicalGpuHandle, byte*, NvStatus>)GetPtr(0xCEEE8E9F);
+                NvApiGpuGetBusId = (delegate* unmanaged[Cdecl]<NvPhysicalGpuHandle, uint*, NvStatus>)GetPtr(0x1BE0B8E5);
+                // Недокументированные: Pascal и новее / Kepler-Maxwell
+                NvApiGpuClientVoltRailsGetStatus = (delegate* unmanaged[Cdecl]<NvPhysicalGpuHandle, NvGpuClientVoltRailsStatus*, NvStatus>)GetPtr(0x465F9BCF);
+                NvApiGpuGetVoltageDomainsStatus = (delegate* unmanaged[Cdecl]<NvPhysicalGpuHandle, NvVoltageDomainsStatus*, NvStatus>)GetPtr(0xC16C7E2C);
 
                 IsAvailable = true;
             }
@@ -97,6 +104,10 @@ internal static unsafe class NvApi
     public enum NvStatus
     {
         Ok = 0,
+        NoImplementation = -3,
+        InvalidArgument = -5,
+        IncompatibleStructVersion = -9,
+        NotSupported = -104,
         FunctionNotFound = -136
     }
     public enum NvThermalTarget { All = 15 }
@@ -198,5 +209,27 @@ internal static unsafe class NvApi
 
         public fixed byte BuildBranch[ShortStringMax];
         public fixed byte Adapter[ShortStringMax];
+    }
+
+    // NV_GPU_CLIENT_VOLT_RAILS_STATUS_V1, напряжение ядра в мкВ по смещению 0x28
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    public struct NvGpuClientVoltRailsStatus
+    {
+        public uint Version;
+        private fixed uint _reserved[9];
+        public uint CoreMicrovolts;
+        private fixed uint _reserved2[8];
+    }
+
+    // NV_VOLT_STATUS_V1, напряжение первого домена в мкВ по смещению 0x10
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    public struct NvVoltageDomainsStatus
+    {
+        public uint Version;
+        public uint Flags;
+        public uint Count;
+        private readonly uint _domainId;
+        public uint CoreMicrovolts;
+        private fixed uint _reserved[30];
     }
 }
