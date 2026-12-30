@@ -333,7 +333,7 @@ public class SensorIndexResolver : ISensorIndexResolver
             0x004C0007 or
             0x004C0008 => 7,
             0x004C0009 => 43,  // Hawk Point -> индекс 43
-            0x005A0002 => 45,  // Mendocino
+            0x005A0002 => 322,  // Mendocino
             0x005D0008 or
             0x005D0009 => 302, // Strix Point not sure
             0x0064020c => 341, // Strix Halo not sure
@@ -962,8 +962,8 @@ public class SensorIndexResolver : ISensorIndexResolver
             0x004C0006 or
             0x004C0007 or
             0x004C0008 or
-            0x004C0009 or 
-            0x005A0002 => 15,
+            0x004C0009 => 15,
+            0x005A0002 => 113,
             0x005D0008 or
             0x005D0009 => 15, // Strix Point
             0x0064020c => 17, // Strix Halo
@@ -1344,7 +1344,7 @@ public class SensorIndexResolver : ISensorIndexResolver
             0x004C0007 or
             0x004C0008 => 605, // Phoenix
             0x004C0009 => 582, // Hawk Point
-            0x005A0002 => 518, // Mendocino
+            0x005A0002 => 513, // Mendocino
             0x005D0008 or
             0x005D0009 => 624, // Strix Point
             0x0064020c => 732, // Strix Halo always 1
@@ -1399,7 +1399,7 @@ public class SensorIndexResolver : ISensorIndexResolver
             0x004C0007 or
             0x004C0008 => 606, // Phoenix
             0x004C0009 => 583, // Hawk Point
-            0x005A0002 => 519, // Mendocino
+            0x005A0002 => 529, // Mendocino
             0x005D0008 or
             0x005D0009 => 625, // Strix Point
             0x0064020c => 733, // Strix Halo
@@ -1459,7 +1459,7 @@ public class SensorIndexResolver : ISensorIndexResolver
             0x004C0007 or
             0x004C0008 => 213, // Phoenix
             0x004C0009 => 216, // Hawk Point
-            0x005A0002 => 322, // Mendocino
+            0x005A0002 => 323, // Mendocino
             0x005D0008 or
             0x005D0009 => 305, // Strix Point
             0x0064020c => 342, // Strix Halo
@@ -1588,7 +1588,7 @@ public class SensorIndexResolver : ISensorIndexResolver
             0x004C0005 or
             0x004C0008 or
             0x004C0009 => 112, // Hawk Point
-            0x005A0002 => 186, // Mendocino
+            0x005A0002 => 114, // Mendocino
             0x005D0008 or
             0x005D0009 => 182, // Strix Point
             0x0064020c => 208, // Strix Halo
@@ -1656,7 +1656,7 @@ public class SensorIndexResolver : ISensorIndexResolver
             0x004C0005 or
             0x004C0008 or
             0x004C0009 => 110, // Hawk Point
-            0x005A0002 => 103,  // Mendocino
+            0x005A0002 => 111,  // Mendocino
             0x005D0008 or
             0x005D0009 => 180, // Strix Point
             0x0064020c => 206, // Strix Halo
@@ -1725,7 +1725,7 @@ public class SensorIndexResolver : ISensorIndexResolver
             0x004C0007 or
             0x004C0008 => 549,
             0x004C0009 => 553,
-            0x005A0002 => 229, // Mendocino
+            0x005A0002 => 233, // Mendocino
             0x005D0008 or
             0x005D0009 => 667, // Strix Point
             0x0064020c => 788, // Strix Halo
@@ -1920,7 +1920,7 @@ public class SensorIndexResolver : ISensorIndexResolver
             0x004C0007 or
             0x004C0008 => 509,
             0x004C0009 => 513,
-            0x005A0002 => 233, // Mendocino
+            0x005A0002 => 229, // Mendocino
             0x005D0008 or
             0x005D0009 => 679, // Strix Point
             0x0064020c => 804, // Strix Halo
